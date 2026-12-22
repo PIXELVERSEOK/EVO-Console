@@ -1,0 +1,19 @@
+[Unit]
+Description=EVO Console OS Local Linux Daemon (127.0.0.1:47610)
+After=network.target graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=__APP_DIR__
+ExecStart=__NODE_BIN__ __TSX_CLI__ __APP_DIR__/daemon/index.ts
+Restart=on-failure
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=EVO_DAEMON_CONFIG=__CONFIG_FILE__
+Environment=EVO_DAEMON_LOG=__LOG_FILE__
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

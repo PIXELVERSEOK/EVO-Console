@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420" fill="none">
+  <rect width="640" height="420" rx="28" fill="#080A0D"/>
+  <ellipse cx="320" cy="342" rx="198" ry="22" fill="#000" opacity=".55"/>
+  <path d="m143 177 80-77h194l80 77v120l-80 46H223l-80-46V177Z" fill="#171B20" stroke="#47515C" stroke-width="5"/>
+  <path d="m173 181 62-56h190l62 56v87l-62 38H235l-62-38v-87Z" fill="#0B0D10" stroke="#252A30" stroke-width="4"/>
+  <path d="M233 134h174l42 39H191l42-39Z" fill="#252A30"/>
+  <path d="M229 180h182v74H229v-74Z" fill="#101317" stroke="#087EFF" stroke-width="3"/>
+  <path d="M256 207c0-12 9-21 21-21s21 9 21 21v19h-42v-19Zm83 0c0-12 9-21 21-21s21 9 21 21v19h-42v-19Z" fill="#F5D400"/>
+  <path d="M282 251h76" stroke="#A1A1AA" stroke-width="5" stroke-linecap="round"/>
+  <text x="320" y="286" fill="#E5E7EB" font-family="Arial,sans-serif" font-size="21" font-weight="800" letter-spacing="2" text-anchor="middle">NEO GEO</text>
+  <path d="M270 313h100" stroke="#087EFF" stroke-width="4" stroke-linecap="round"/>
+</svg>

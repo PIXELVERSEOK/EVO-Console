@@ -1,0 +1,50 @@
+{
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "EVO Console OS",
+    "version":  "0.2.0",
+    "identifier":  "com.evoconsole.os",
+    "build":  {
+                  "beforeDevCommand":  "npm run dev:tauri",
+                  "devUrl":  "http://127.0.0.1:3000",
+                  "beforeBuildCommand":  "npm run build",
+                  "frontendDist":  "../dist"
+              },
+    "app":  {
+                "windows":  [
+                                {
+                                    "label":  "main",
+                                    "title":  "EVO Console OS",
+                                    "width":  1440,
+                                    "height":  900,
+                                    "minWidth":  1024,
+                                    "minHeight":  700,
+                                    "resizable":  true,
+                                    "fullscreen":  false
+                                }
+                            ],
+                "security":  {
+                                 "capabilities":  [
+                                                      "default"
+                                                  ]
+                             }
+            },
+    "bundle":  {
+                   "active":  true,
+                   "targets":  [
+                                   "msi",
+                                   "nsis"
+                               ],
+                   "category":  "Game",
+                   "shortDescription":  "EVO Console OS desktop launcher",
+                   "longDescription":  "EVO Console OS desktop application for Windows 11.",
+                   "windows":  {
+                                   "webviewInstallMode":  {
+                                                              "type":  "downloadBootstrapper"
+                                                          }
+                               },
+                   "icon":  [
+                                "icons/icon.png",
+                                "icons/icon.ico"
+                            ]
+               }
+}

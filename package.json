@@ -1,0 +1,50 @@
+{
+  "name": "evo-console-os",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev:tauri": "vite --port=3000 --host=127.0.0.1",
+    "build": "vite build",
+    "tauri": "tauri",
+    "tauri:build:windows": "tauri build --target x86_64-pc-windows-msvc",
+    "preview": "vite preview --port=4173",
+    "clean": "node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx tests/platform.test.ts",
+    "daemon:start": "tsx daemon/index.ts",
+    "daemon:typecheck": "tsc -p daemon/tsconfig.json --noEmit",
+    "daemon:test": "tsx tests/daemon.test.ts",
+    "test:all": "npm test && npm run daemon:test && npm run typecheck && npm run daemon:typecheck"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/manrope": "^5.3.2",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.4.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.28.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

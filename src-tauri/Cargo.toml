@@ -1,0 +1,22 @@
+[package]
+name = "evo-console"
+version = "0.2.0"
+description = "EVO Console OS desktop application"
+authors = ["EVO Console"]
+edition = "2021"
+
+[lib]
+name = "evo_console_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = { version = "0.42", features = ["serialize"] }
+toml = "0.8"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+reqwest = { version = "0.13", features = ["blocking", "json"] }

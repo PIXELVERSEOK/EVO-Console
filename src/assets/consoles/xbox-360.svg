@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420" fill="none">
+  <rect width="640" height="420" rx="28" fill="#080A0D"/>
+  <ellipse cx="320" cy="345" rx="207" ry="18" fill="#000" opacity=".55"/>
+  <path d="M198 100h207l63 42v154l-63 30H198l-37-30V142l37-42Z" fill="#D7DADD" stroke="#F0F1F2" stroke-width="5"/>
+  <path d="M205 113h188v194H205V113Z" fill="#BFC4C8"/>
+  <path d="M228 126v163m17-163v163m17-163v163" stroke="#92999F" stroke-width="5" opacity=".6"/>
+  <circle cx="412" cy="218" r="37" fill="#E7EAEC" stroke="#92999F" stroke-width="5"/>
+  <circle cx="412" cy="218" r="24" stroke="#4E9637" stroke-width="7"/>
+  <path d="m397 203 30 30m0-30-30 30" stroke="#4E9637" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="365" cy="278" r="5" fill="#4E9637"/>
+  <text x="307" y="335" fill="#A1A1AA" font-family="Arial,sans-serif" font-size="16" font-weight="700" letter-spacing="5" text-anchor="middle">XBOX 360</text>
+</svg>

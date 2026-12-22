@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Build, Typecheck & Tests (Node 22.x)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (>= 20.19.0 stable)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      - name: Install dependencies reproducibly
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Typecheck daemon
+        run: npm run daemon:typecheck
+
+      - name: Run all automated tests
+        run: npm run test:all

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420" fill="none">
+  <rect width="640" height="420" rx="28" fill="#080A0D"/>
+  <ellipse cx="320" cy="374" rx="190" ry="18" fill="#000" opacity=".55"/>
+  <path d="M206 46h228l28 39v223l-25 34H203l-25-34V85l28-39Z" fill="#181C21" stroke="#424A53" stroke-width="5"/>
+  <path d="M218 61h204l16 25H202l16-25Z" fill="#F5D400"/>
+  <path d="M205 96h230v113H205V96Z" fill="#07090B" stroke="#59636D" stroke-width="4"/>
+  <path d="M230 180 265 126h34l-35 54h-34Zm78 0 35-54h34l-35 54h-34Z" fill="#F5D400"/>
+  <path d="M190 224h260v46H190v-46Z" fill="#252A30"/>
+  <circle cx="267" cy="247" r="13" fill="#087EFF"/>
+  <circle cx="354" cy="241" r="10" fill="#F5D400"/>
+  <circle cx="380" cy="252" r="10" fill="#F5D400"/>
+  <path d="M228 242h22m-11-11v22" stroke="#A1A1AA" stroke-width="5" stroke-linecap="round"/>
+  <path d="M201 294h238l-26 35H227l-26-35Z" fill="#111418" stroke="#424A53" stroke-width="4"/>
+  <text x="320" y="321" fill="#A1A1AA" font-family="Arial,sans-serif" font-size="16" font-weight="700" letter-spacing="4" text-anchor="middle">ARCADE</text>
+</svg>
