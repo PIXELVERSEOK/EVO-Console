@@ -19,7 +19,7 @@ import {
 import { I18N } from './data/i18n';
 import { clearPersistedState, loadPersistedState, savePersistedState } from './services/storage';
 import { playUiSound } from './services/sound';
-import { useInputNav } from './hooks/useInputNav';
+import { resolveInputFocusMode, useInputNav } from './hooks/useInputNav';
 import { useEvoPlatform } from './hooks/useEvoPlatform';
 import { SideRail } from './components/SideRail';
 import { EvoNotification, TopBar } from './components/TopBar';
@@ -54,6 +54,7 @@ export default function App() {
     loadPersistedState(undefined, isTauriDesktop ? 'windows' : 'demo')
   );
   const [activeSection, setActiveSection] = useState<SectionId>('home');
+  const [controllerCalibrating, setControllerCalibrating] = useState(false);
   const [selectedGame, setSelectedGame] = useState<GameItem | null>(null);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -438,6 +439,13 @@ export default function App() {
     }
   }, [quickMenuOpen, mobileMenuOpen, selectedGame, handleToggleFavorite]);
 
+  const isModalOpen = Boolean(selectedGame || quickMenuOpen || mobileMenuOpen);
+  const inputFocusMode = resolveInputFocusMode({
+    isModalOpen,
+    activeSection,
+    isCalibrating: controllerCalibrating,
+  });
+
   const { gamepads, lastInputMode } = useInputNav({
     onPrevSection: () => cycleSection(-1),
     onNextSection: () => cycleSection(1),
@@ -448,8 +456,9 @@ export default function App() {
       playUiSound('tick', state.settings.uiSoundsEnabled, state.settings.uiVolume),
     quickMenuKey: state.settings.quickMenuKey,
     deadzonePercent: state.settings.controllerDeadzone,
-    isModalOpen: Boolean(selectedGame || quickMenuOpen || mobileMenuOpen),
+    isModalOpen,
     sectionCyclingEnabled: activeSection !== 'controller-lab',
+    inputFocusMode,
   });
 
   const handleOpenGame = (game: GameItem) => {
@@ -976,6 +985,11 @@ export default function App() {
               language={state.settings.language}
               dict={dict}
               platform={platform.platform}
+              onCalibrationModeChange={setControllerCalibrating}
+              onExitTest={() => {
+                setControllerCalibrating(false);
+                navigateTo('home');
+              }}
             />
           )}
 

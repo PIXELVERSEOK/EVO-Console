@@ -76,6 +76,8 @@ interface ControllerLabViewProps {
   language: Language;
   dict: Dictionary;
   platform: EvoPlatform;
+  onCalibrationModeChange?: (calibrating: boolean) => void;
+  onExitTest?: () => void;
 }
 
 type LabTabId = 'overview' | 'studio' | 'innovation' | 'sticks' | 'telemetry' | 'suite' | 'reports';
@@ -157,7 +159,13 @@ function statusBadgeMeta(status: DiagnosticComponentStatus, es: boolean) {
   }
 }
 
-export function ControllerLabView({ language, dict, platform }: ControllerLabViewProps) {
+export function ControllerLabView({
+  language,
+  dict,
+  platform,
+  onCalibrationModeChange,
+  onExitTest,
+}: ControllerLabViewProps) {
   const es = language === 'es';
   const labels = dict.controllerLab;
   const runningInTauri = isTauri();
@@ -256,6 +264,14 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
   const travelRecordingRef = useRef(false);
   driftTestingRef.current = driftTesting;
   travelRecordingRef.current = travelRecording;
+
+  useEffect(() => {
+    const isCalibrating = activeTab === 'studio' || driftTesting || travelRecording;
+    onCalibrationModeChange?.(isCalibrating);
+    return () => {
+      onCalibrationModeChange?.(false);
+    };
+  }, [activeTab, driftTesting, travelRecording, onCalibrationModeChange]);
 
   const handleScanDevices = useCallback(async () => {
     setScanning(true);
@@ -1041,9 +1057,32 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                   </ConsoleButton>
                 </>
               )}
+              {onExitTest && (
+                <ConsoleButton variant="danger" size="sm" onClick={onExitTest}>
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                  {es ? 'Finalizar prueba' : 'Exit test'}
+                </ConsoleButton>
+              )}
             </div>
           }
         />
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5D400]/30 bg-[#F5D400]/[0.07] px-4 py-2.5 text-xs">
+          <span className="font-mono-tabular font-bold text-[#F5D400]">
+            {es
+              ? 'CAPTURA EXCLUSIVA ACTIVA · Ningún botón del mando cambiará de pantalla mientras pruebas.'
+              : 'EXCLUSIVE INPUT CAPTURE · Controller buttons will not trigger global navigation.'}
+          </span>
+          {onExitTest && (
+            <button
+              type="button"
+              onClick={onExitTest}
+              className="font-mono-tabular text-[11px] font-bold text-white underline decoration-[#F5D400]/60 underline-offset-4 hover:text-[#F5D400]"
+            >
+              {es ? 'Volver a EVO Console' : 'Return to EVO Console'}
+            </button>
+          )}
+        </div>
 
         {scanFeedback && (
           <div

@@ -21,6 +21,10 @@ import {
 } from '../src/services/controllerLab.ts';
 import type { NativeWindowsControllerDevice } from '../src/types/platform.ts';
 import type { StorageLike } from '../src/services/storage.ts';
+import {
+  isExclusiveControllerMode,
+  resolveInputFocusMode,
+} from '../src/hooks/useInputNav.ts';
 
 function makeMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -459,6 +463,30 @@ test('correlateFaults and computeConditionScore flag confirmed drift and stuck b
   });
   const cmp = compareDiagnosticReports(prev, fixed, 'es');
   assert.ok(cmp.scoreDelta > 0);
+});
+
+test('InputFocusMode enforces exclusive capture in Controller Lab and priority for MODAL', () => {
+  assert.equal(
+    resolveInputFocusMode({ isModalOpen: false, activeSection: 'home', isCalibrating: false }),
+    'DEFAULT_NAVIGATION'
+  );
+  assert.equal(
+    resolveInputFocusMode({ isModalOpen: false, activeSection: 'controller-lab', isCalibrating: false }),
+    'CONTROLLER_TEST'
+  );
+  assert.equal(
+    resolveInputFocusMode({ isModalOpen: false, activeSection: 'controller-lab', isCalibrating: true }),
+    'CALIBRATION'
+  );
+  assert.equal(
+    resolveInputFocusMode({ isModalOpen: true, activeSection: 'controller-lab', isCalibrating: true }),
+    'MODAL'
+  );
+
+  assert.equal(isExclusiveControllerMode('CONTROLLER_TEST'), true);
+  assert.equal(isExclusiveControllerMode('CALIBRATION'), true);
+  assert.equal(isExclusiveControllerMode('DEFAULT_NAVIGATION'), false);
+  assert.equal(isExclusiveControllerMode('MODAL'), false);
 });
 
 console.log(`\nController Lab tests: ${passed} passed.`);

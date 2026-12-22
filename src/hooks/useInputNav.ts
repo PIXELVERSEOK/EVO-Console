@@ -1,5 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { ConnectedGamepadInfo } from '../types/evo';
+import { ConnectedGamepadInfo, SectionId } from '../types/evo';
+
+export type InputFocusMode =
+  | 'DEFAULT_NAVIGATION'
+  | 'CONTROLLER_TEST'
+  | 'CALIBRATION'
+  | 'MODAL';
+
+export function resolveInputFocusMode(params: {
+  isModalOpen: boolean;
+  activeSection: SectionId;
+  isCalibrating?: boolean;
+}): InputFocusMode {
+  if (params.isModalOpen) return 'MODAL';
+  if (params.activeSection === 'controller-lab') {
+    return params.isCalibrating ? 'CALIBRATION' : 'CONTROLLER_TEST';
+  }
+  return 'DEFAULT_NAVIGATION';
+}
+
+export function isExclusiveControllerMode(mode: InputFocusMode): boolean {
+  return mode === 'CONTROLLER_TEST' || mode === 'CALIBRATION';
+}
 
 function detectGamepadType(id: string): 'xbox' | 'playstation' | 'generic' {
   const lower = id.toLowerCase();
@@ -28,6 +50,7 @@ interface UseInputNavOptions {
   deadzonePercent: number;
   isModalOpen: boolean;
   sectionCyclingEnabled?: boolean;
+  inputFocusMode?: InputFocusMode;
 }
 
 function getActiveScopeRoot(): HTMLElement | Document {
@@ -111,10 +134,13 @@ export function useInputNav({
   deadzonePercent,
   isModalOpen,
   sectionCyclingEnabled = true,
+  inputFocusMode = 'DEFAULT_NAVIGATION',
 }: UseInputNavOptions) {
   const [gamepads, setGamepads] = useState<ConnectedGamepadInfo[]>([]);
   const [lastInputMode, setLastInputMode] = useState<'keyboard' | 'gamepad'>('keyboard');
   const prevButtonsRef = useRef<Record<string, boolean>>({});
+  const heldOnExitRef = useRef<Record<string, boolean>>({});
+  const prevFocusModeRef = useRef<InputFocusMode>(inputFocusMode);
   const lastMoveRef = useRef<number>(0);
 
   const callbacksRef = useRef({
@@ -128,6 +154,7 @@ export function useInputNav({
     deadzonePercent,
     isModalOpen,
     sectionCyclingEnabled,
+    inputFocusMode,
   });
   callbacksRef.current = {
     onPrevSection,
@@ -140,6 +167,7 @@ export function useInputNav({
     deadzonePercent,
     isModalOpen,
     sectionCyclingEnabled,
+    inputFocusMode,
   };
 
   // Global keyboard shortcuts (configurable Quick Menu hotkey, Q/E/PageUp/PageDown for L1/R1,
@@ -188,11 +216,18 @@ export function useInputNav({
       }
 
       if (e.key === 'Escape') {
+        if (isExclusiveControllerMode(callbacksRef.current.inputFocusMode)) {
+          return;
+        }
         callbacksRef.current.onBack();
         return;
       }
 
       if (isTyping) return;
+
+      if (isExclusiveControllerMode(callbacksRef.current.inputFocusMode)) {
+        return;
+      }
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -293,10 +328,45 @@ export function useInputNav({
         const pads = navigator.getGamepads();
         const dz = Math.max(0.1, callbacksRef.current.deadzonePercent / 100);
         const now = performance.now();
+        const mode = callbacksRef.current.inputFocusMode;
+        const exclusive = isExclusiveControllerMode(mode);
+
+        // If transitioning out of exclusive controller mode, lock any currently held buttons until released
+        if (isExclusiveControllerMode(prevFocusModeRef.current) && !exclusive) {
+          for (const pad of pads) {
+            if (!pad) continue;
+            pad.buttons.forEach((btn, idx) => {
+              if (btn.pressed) {
+                heldOnExitRef.current[`${pad.index}-${idx}`] = true;
+              }
+            });
+          }
+          lastMoveRef.current = now + 250;
+        }
+        prevFocusModeRef.current = mode;
 
         for (const pad of pads) {
           if (!pad) continue;
-          const isPressed = (idx: number) => Boolean(pad.buttons[idx]?.pressed);
+
+          // Always clear held-on-exit lock once the physical button is released
+          pad.buttons.forEach((btn, idx) => {
+            const key = `${pad.index}-${idx}`;
+            if (!btn.pressed) {
+              delete heldOnExitRef.current[key];
+            }
+          });
+
+          if (exclusive) {
+            // Capture exclusive mode: keep prevButtonsRef synced so leaving never triggers a phantom edge,
+            // and block ALL global navigation, focus moves, quick menu, back, and clicks.
+            pad.buttons.forEach((btn, idx) => {
+              prevButtonsRef.current[`${pad.index}-${idx}`] = btn.pressed;
+            });
+            continue;
+          }
+
+          const isPressed = (idx: number) =>
+            Boolean(pad.buttons[idx]?.pressed) && !heldOnExitRef.current[`${pad.index}-${idx}`];
           const wasPressed = (idx: number) => Boolean(prevButtonsRef.current[`${pad.index}-${idx}`]);
 
           // L1 / LB (4) and R1 / RB (5) switch top-level OS sections when no overlay is open
