@@ -7,6 +7,7 @@ import {
   Battery,
   CheckCircle2,
   ClipboardCopy,
+  Crosshair,
   Download,
   FileText,
   Gamepad2,
@@ -30,6 +31,7 @@ import {
   TriggerLinearityChart,
 } from '../components/ControllerDiagnosticsCharts';
 import { ControllerVisualizer } from '../components/ControllerVisualizer';
+import { PrecisionCalibrationStudio } from '../components/PrecisionCalibrationStudio';
 import { Dictionary } from '../data/i18n';
 import {
   buildDiagnosticReport,
@@ -74,7 +76,7 @@ interface ControllerLabViewProps {
   platform: EvoPlatform;
 }
 
-type LabTabId = 'overview' | 'sticks' | 'telemetry' | 'suite' | 'reports';
+type LabTabId = 'overview' | 'studio' | 'sticks' | 'telemetry' | 'suite' | 'reports';
 
 interface UnifiedGamepadSnapshot {
   key: string;
@@ -1264,8 +1266,13 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                     icon: Gamepad2,
                   },
                   {
+                    id: 'studio' as LabTabId,
+                    label: es ? 'Precision Studio XY' : 'Precision Studio XY',
+                    icon: Crosshair,
+                  },
+                  {
                     id: 'sticks' as LabTabId,
-                    label: es ? 'Sticks y Calibración' : 'Sticks & Calibration',
+                    label: es ? 'Sticks y Drift' : 'Sticks & Drift',
                     icon: Sliders,
                   },
                   {
@@ -1375,7 +1382,16 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
               </section>
             )}
 
-            {/* TAB 2: ADVANCED STICKS & SOFTWARE CALIBRATION */}
+            {/* TAB 2: PRECISION CALIBRATION STUDIO */}
+            {activeTab === 'studio' && (
+              <PrecisionCalibrationStudio
+                profile={profile}
+                rawAxes={activePad.axes}
+                language={language}
+              />
+            )}
+
+            {/* TAB 3: ADVANCED STICKS & DRIFT */}
             {activeTab === 'sticks' && (
               <section className="space-y-6">
                 <div className="evo-panel rounded-[28px] p-6 flex flex-wrap items-center justify-between gap-4">
