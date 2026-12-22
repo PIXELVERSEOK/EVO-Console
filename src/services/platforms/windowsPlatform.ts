@@ -279,7 +279,16 @@ function parseSession(value: unknown): GameEngineSession | null {
     !(value.endedAtIso === null || typeof value.endedAtIso === 'string') ||
     !(value.durationSeconds === null || typeof value.durationSeconds === 'number') ||
     !(value.exitCode === null || typeof value.exitCode === 'number') ||
-    !['running', 'completed', 'exited', 'interrupted'].includes(String(value.result))
+    !['direct', 'delegated', 'emulator'].includes(String(value.launchMethod)) ||
+    ![
+      'running',
+      'completed',
+      'exited',
+      'interrupted',
+      'handoff_requested',
+      'handoff_completed',
+      'handoff_failed',
+    ].includes(String(value.result))
   ) {
     return null;
   }
@@ -293,7 +302,34 @@ function parseSession(value: unknown): GameEngineSession | null {
     endedAtIso: value.endedAtIso,
     durationSeconds: value.durationSeconds,
     exitCode: value.exitCode,
+    launchMethod: value.launchMethod as GameEngineSession['launchMethod'],
     result: value.result as GameEngineSession['result'],
+  };
+}
+
+function parseMetadataProviderStatus(value: unknown): MetadataProviderStatus | null {
+  if (
+    !isRecord(value) ||
+    !['igdb', 'screenscraper', 'steamgriddb'].includes(String(value.id)) ||
+    typeof value.configured !== 'boolean' ||
+    typeof value.ready !== 'boolean' ||
+    typeof value.authenticated !== 'boolean' ||
+    !(value.lastQueryIso === null || typeof value.lastQueryIso === 'string') ||
+    !(value.lastResultCount === null || Number.isInteger(value.lastResultCount)) ||
+    !(value.lastError === null || typeof value.lastError === 'string') ||
+    typeof value.reason !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id: value.id as MetadataProviderStatus['id'],
+    configured: value.configured,
+    ready: value.ready,
+    authenticated: value.authenticated,
+    lastQueryIso: value.lastQueryIso,
+    lastResultCount: value.lastResultCount as number | null,
+    lastError: value.lastError,
+    reason: value.reason,
   };
 }
 
@@ -708,11 +744,18 @@ export class WindowsPlatformAdapter implements EvoPlatform {
       }
       return {
         ok: true,
-        launched: true,
+        launched: session.launchMethod === 'direct',
         mode: 'windows',
         gameId: request.gameId,
         sourceId: session.sourceId,
         emulatorId: request.emulatorId ?? game?.emulatorId ?? null,
+        launchMethod: session.launchMethod,
+        launchState:
+          session.launchMethod === 'delegated'
+            ? 'handoff_requested'
+            : session.launchMethod === 'emulator'
+              ? 'emulator_started'
+              : 'process_started',
         command:
           game?.sourceId === 'steam'
             ? `steam -applaunch ${game.externalId}`
@@ -788,18 +831,11 @@ export class WindowsPlatformAdapter implements EvoPlatform {
     if (!Array.isArray(value)) {
       throw new Error('La respuesta de proveedores de metadatos es inválida.');
     }
-    const providers = value.filter(
-      (item): item is MetadataProviderStatus =>
-        isRecord(item) &&
-        ['igdb', 'screenscraper', 'steamgriddb'].includes(String(item.id)) &&
-        typeof item.configured === 'boolean' &&
-        typeof item.ready === 'boolean' &&
-        typeof item.reason === 'string'
-    );
+    const providers = value.map(parseMetadataProviderStatus);
     if (providers.length !== value.length) {
       throw new Error('La respuesta de proveedores contiene registros inválidos.');
     }
-    return providers;
+    return providers.filter((item): item is MetadataProviderStatus => item !== null);
   }
 
   public async setMetadataCredentials(
@@ -809,7 +845,11 @@ export class WindowsPlatformAdapter implements EvoPlatform {
     if (!Array.isArray(value)) {
       throw new Error('La respuesta de proveedores de metadatos es inválida.');
     }
-    return value as MetadataProviderStatus[];
+    const providers = value.map(parseMetadataProviderStatus);
+    if (providers.some((item) => item === null)) {
+      throw new Error('La respuesta de proveedores contiene registros inválidos.');
+    }
+    return providers.filter((item): item is MetadataProviderStatus => item !== null);
   }
 
   public async searchMetadata(

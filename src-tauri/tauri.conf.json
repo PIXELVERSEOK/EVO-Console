@@ -23,6 +23,12 @@
                                 }
                             ],
                 "security":  {
+                                 "assetProtocol":  {
+                                                       "enable":  true,
+                                                       "scope":  [
+                                                                     "$APPDATA/assets/**"
+                                                                 ]
+                                                   },
                                  "capabilities":  [
                                                       "default"
                                                   ]

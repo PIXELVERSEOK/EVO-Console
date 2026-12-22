@@ -833,11 +833,13 @@ export class LinuxPlatformAdapter implements EvoPlatform {
 
     return {
       ok: true,
-      launched: true,
+      launched: !requiresEmulator,
       mode: 'linux',
       gameId: game.id,
       sourceId: game.sourceId,
       emulatorId: nullableString(res.data.emulatorId) ?? expectedEmulatorId,
+      launchMethod: requiresEmulator ? 'emulator' : 'direct',
+      launchState: requiresEmulator ? 'emulator_started' : 'process_started',
       command: nullableString(res.data.command) ?? game.plannedCommand,
       pid: nullableNumber(res.data.pid),
       startedAtIso: nullableString(res.data.startedAtIso) ?? new Date().toISOString(),

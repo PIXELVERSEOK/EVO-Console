@@ -147,7 +147,15 @@ export interface GameEngineSession {
   endedAtIso: string | null;
   durationSeconds: number | null;
   exitCode: number | null;
-  result: 'running' | 'completed' | 'exited' | 'interrupted';
+  launchMethod: 'direct' | 'delegated' | 'emulator';
+  result:
+    | 'running'
+    | 'completed'
+    | 'exited'
+    | 'interrupted'
+    | 'handoff_requested'
+    | 'handoff_completed'
+    | 'handoff_failed';
 }
 
 export interface NativeGameEngineCatalog {
@@ -185,6 +193,10 @@ export interface MetadataProviderStatus {
   id: 'igdb' | 'screenscraper' | 'steamgriddb';
   configured: boolean;
   ready: boolean;
+  authenticated: boolean;
+  lastQueryIso: string | null;
+  lastResultCount: number | null;
+  lastError: string | null;
   reason: string;
 }
 
@@ -235,11 +247,13 @@ export interface GameLaunchRequest {
 export type GameLaunchResult =
   | {
       ok: true;
-      launched: true;
+      launched: boolean;
       mode: 'linux' | 'windows';
       gameId: string;
       sourceId: GameSourceId;
       emulatorId: string | null;
+      launchMethod: 'direct' | 'delegated' | 'emulator';
+      launchState: 'process_started' | 'handoff_requested' | 'emulator_started';
       command: string;
       pid: number | null;
       startedAtIso: string;

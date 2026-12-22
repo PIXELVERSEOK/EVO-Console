@@ -156,6 +156,7 @@ pub struct EngineSession {
     pub ended_at_iso: Option<String>,
     pub duration_seconds: Option<u64>,
     pub exit_code: Option<i32>,
+    pub launch_method: String,
     pub result: String,
 }
 
@@ -199,7 +200,20 @@ pub struct MetadataProviderStatus {
     pub id: String,
     pub configured: bool,
     pub ready: bool,
+    pub authenticated: bool,
+    pub last_query_iso: Option<String>,
+    pub last_result_count: Option<usize>,
+    pub last_error: Option<String>,
     pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataProviderActivity {
+    authenticated: bool,
+    last_query_iso: Option<String>,
+    last_result_count: Option<usize>,
+    last_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -233,6 +247,27 @@ pub struct MetadataSearchCandidate {
     pub verified: bool,
 }
 
+#[derive(Clone, Debug)]
+struct MetadataApiEndpoints {
+    twitch_oauth: String,
+    igdb_games: String,
+    steamgriddb_search: String,
+    steamgriddb_grids: String,
+    screenscraper_search: String,
+}
+
+impl Default for MetadataApiEndpoints {
+    fn default() -> Self {
+        Self {
+            twitch_oauth: "https://id.twitch.tv/oauth2/token".to_owned(),
+            igdb_games: "https://api.igdb.com/v4/games".to_owned(),
+            steamgriddb_search: "https://www.steamgriddb.com/api/v2/search/autocomplete".to_owned(),
+            steamgriddb_grids: "https://www.steamgriddb.com/api/v2/grids/game".to_owned(),
+            screenscraper_search: "https://www.screenscraper.fr/api2/jeuRecherche.php".to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataCredentials {
@@ -256,7 +291,7 @@ struct EngineData {
     emulator_config_paths: BTreeMap<String, String>,
     metadata_cache: BTreeMap<String, MetadataCacheEntry>,
     #[serde(default)]
-    metadata_credentials: BTreeMap<String, BTreeMap<String, String>>,
+    metadata_activity: BTreeMap<String, MetadataProviderActivity>,
     scan_errors: Vec<String>,
     scanned_at_iso: Option<String>,
     steam_executable: Option<String>,
@@ -270,6 +305,7 @@ pub struct GameEngine {
 struct EngineInner {
     data_path: PathBuf,
     data: Mutex<EngineData>,
+    metadata_credentials: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     scan_cancelled: AtomicBool,
     scan_in_progress: AtomicBool,
 }
@@ -373,6 +409,7 @@ impl GameEngine {
             inner: Arc::new(EngineInner {
                 data_path,
                 data: Mutex::new(data),
+                metadata_credentials: Mutex::new(BTreeMap::new()),
                 scan_cancelled: AtomicBool::new(false),
                 scan_in_progress: AtomicBool::new(false),
             }),
@@ -804,9 +841,12 @@ impl GameEngine {
         &self,
         credentials: MetadataCredentials,
     ) -> Result<Vec<MetadataProviderStatus>, String> {
-        if !["igdb", "screenscraper", "steamgriddb"].contains(&credentials.provider_id.as_str()) {
-            return Err("Proveedor de metadatos no admitido.".to_owned());
-        }
+        let allowed_fields: &[&str] = match credentials.provider_id.as_str() {
+            "igdb" => &["client_id", "client_secret"],
+            "screenscraper" => &["dev_id", "dev_password", "ssid", "sspassword"],
+            "steamgriddb" => &["api_key"],
+            _ => return Err("Proveedor de metadatos no admitido.".to_owned()),
+        };
         let mut cleaned = BTreeMap::new();
         for (key, value) in credentials.fields {
             let key = key.trim().to_ascii_lowercase();
@@ -814,19 +854,40 @@ impl GameEngine {
             if key.is_empty() || value.is_empty() {
                 continue;
             }
-            if key.len() > 64 || value.len() > 4096 || value.chars().any(char::is_control) {
+            if !allowed_fields.contains(&key.as_str())
+                || value.len() > 4096
+                || value.chars().any(char::is_control)
+            {
                 return Err("La credencial contiene datos inválidos o demasiado largos.".to_owned());
             }
             cleaned.insert(key, value.to_owned());
         }
+        let required_fields: &[&str] = match credentials.provider_id.as_str() {
+            "igdb" => &["client_id", "client_secret"],
+            "screenscraper" => &["dev_id", "dev_password", "ssid", "sspassword"],
+            "steamgriddb" => &["api_key"],
+            _ => unreachable!(),
+        };
+        let mut configured = self
+            .inner
+            .metadata_credentials
+            .lock()
+            .map_err(|_| "El almacenamiento de credenciales está bloqueado.".to_owned())?;
+        if cleaned.is_empty() {
+            configured.remove(&credentials.provider_id);
+        } else if required_fields
+            .iter()
+            .all(|field| cleaned.contains_key(*field))
+        {
+            configured.insert(credentials.provider_id.clone(), cleaned);
+        } else {
+            return Err("Faltan campos de credenciales requeridos para este proveedor.".to_owned());
+        }
+        drop(configured);
         {
             let mut data = self.lock_data()?;
-            if cleaned.is_empty() {
-                data.metadata_credentials.remove(&credentials.provider_id);
-            } else {
-                data.metadata_credentials
-                    .insert(credentials.provider_id.clone(), cleaned);
-            }
+            data.metadata_activity
+                .insert(credentials.provider_id, MetadataProviderActivity::default());
             save_engine_data(&self.inner.data_path, &data)?;
         }
         self.metadata_providers()
@@ -834,22 +895,30 @@ impl GameEngine {
 
     pub fn metadata_providers(&self) -> Result<Vec<MetadataProviderStatus>, String> {
         let data = self.lock_data()?;
+        let credentials = self
+            .inner
+            .metadata_credentials
+            .lock()
+            .map_err(|_| "El almacenamiento de credenciales está bloqueado.".to_owned())?;
         Ok(vec![
             metadata_provider_status(
                 "igdb",
-                &data.metadata_credentials,
-                &["client_id", "access_token"],
-                "IGDB requiere client_id y access_token.",
+                &credentials,
+                data.metadata_activity.get("igdb"),
+                &["client_id", "client_secret"],
+                "IGDB requiere Client ID y Client Secret.",
             ),
             metadata_provider_status(
                 "screenscraper",
-                &data.metadata_credentials,
+                &credentials,
+                data.metadata_activity.get("screenscraper"),
                 &["dev_id", "dev_password", "ssid", "sspassword"],
                 "ScreenScraper requiere credenciales de desarrollador y cuenta.",
             ),
             metadata_provider_status(
                 "steamgriddb",
-                &data.metadata_credentials,
+                &credentials,
+                data.metadata_activity.get("steamgriddb"),
                 &["api_key"],
                 "SteamGridDB requiere una API key.",
             ),
@@ -862,19 +931,33 @@ impl GameEngine {
         provider_id: &str,
         assets_dir: &Path,
     ) -> Result<Vec<MetadataCacheEntry>, String> {
-        let (game, credentials) = {
+        let game = {
             let data = self.lock_data()?;
-            let game = data
-                .games
+            data.games
                 .iter()
                 .find(|game| game.id == game_id)
                 .cloned()
-                .ok_or_else(|| "El juego no está en el catálogo actual.".to_owned())?;
-            let credentials = data.metadata_credentials.get(provider_id).cloned();
-            (game, credentials)
+                .ok_or_else(|| "El juego no está en el catálogo actual.".to_owned())?
         };
-        let candidates =
-            search_metadata_provider(provider_id, &game.title, &game.platform_id, credentials)?;
+        let credentials = self
+            .inner
+            .metadata_credentials
+            .lock()
+            .map_err(|_| "El almacenamiento de credenciales está bloqueado.".to_owned())?
+            .get(provider_id)
+            .cloned();
+        let candidates = match search_metadata_provider(
+            provider_id,
+            &game.title,
+            &game.platform_id,
+            credentials,
+        ) {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                self.update_metadata_activity(provider_id, false, None, Some(error.clone()))?;
+                return Err(error);
+            }
+        };
         let mut entries = Vec::new();
         fs::create_dir_all(assets_dir)
             .map_err(|error| format!("No se pudo crear la caché de metadatos: {error}"))?;
@@ -882,14 +965,45 @@ impl GameEngine {
             let cover_path = candidate
                 .cover_url
                 .as_deref()
-                .and_then(|url| download_metadata_asset(assets_dir, &game.id, "cover", url).ok());
-            let background_path = candidate.background_url.as_deref().and_then(|url| {
-                download_metadata_asset(assets_dir, &game.id, "background", url).ok()
-            });
+                .map(|url| {
+                    self.download_metadata_asset_for_candidate(
+                        assets_dir,
+                        &game.id,
+                        "cover",
+                        &candidate.provider_id,
+                        url,
+                        entries.len(),
+                    )
+                })
+                .transpose()?;
+            let background_path = candidate
+                .background_url
+                .as_deref()
+                .map(|url| {
+                    self.download_metadata_asset_for_candidate(
+                        assets_dir,
+                        &game.id,
+                        "background",
+                        &candidate.provider_id,
+                        url,
+                        entries.len(),
+                    )
+                })
+                .transpose()?;
             let logo_path = candidate
                 .logo_url
                 .as_deref()
-                .and_then(|url| download_metadata_asset(assets_dir, &game.id, "logo", url).ok());
+                .map(|url| {
+                    self.download_metadata_asset_for_candidate(
+                        assets_dir,
+                        &game.id,
+                        "logo",
+                        &candidate.provider_id,
+                        url,
+                        entries.len(),
+                    )
+                })
+                .transpose()?;
             entries.push(MetadataCacheEntry {
                 game_id: game.id.clone(),
                 provider_id: candidate.provider_id,
@@ -914,9 +1028,61 @@ impl GameEngine {
                 );
                 data.metadata_cache.insert(key, entry.clone());
             }
+            data.metadata_activity.insert(
+                provider_id.to_owned(),
+                MetadataProviderActivity {
+                    authenticated: true,
+                    last_query_iso: Some(now_iso()),
+                    last_result_count: Some(entries.len()),
+                    last_error: None,
+                },
+            );
             save_engine_data(&self.inner.data_path, &data)?;
         }
         Ok(entries)
+    }
+
+    fn download_metadata_asset_for_candidate(
+        &self,
+        assets_dir: &Path,
+        game_id: &str,
+        kind: &str,
+        provider_id: &str,
+        url: &str,
+        result_count: usize,
+    ) -> Result<String, String> {
+        match download_metadata_asset(assets_dir, game_id, kind, provider_id, url) {
+            Ok(path) => Ok(path),
+            Err(error) => {
+                self.update_metadata_activity(
+                    provider_id,
+                    true,
+                    Some(result_count),
+                    Some(error.clone()),
+                )?;
+                Err(error)
+            }
+        }
+    }
+
+    fn update_metadata_activity(
+        &self,
+        provider_id: &str,
+        authenticated: bool,
+        result_count: Option<usize>,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let mut data = self.lock_data()?;
+        data.metadata_activity.insert(
+            provider_id.to_owned(),
+            MetadataProviderActivity {
+                authenticated,
+                last_query_iso: Some(now_iso()),
+                last_result_count: result_count,
+                last_error: error,
+            },
+        );
+        save_engine_data(&self.inner.data_path, &data)
     }
 
     pub fn confirm_metadata(
@@ -966,6 +1132,7 @@ impl GameEngine {
                 data.rom_dirs.clone(),
             )
         };
+        let launch_method = launch_method_for_source(&game.source_id);
 
         let command = if game.source_id == "steam" {
             if selected_emulator_id.is_some() {
@@ -1076,7 +1243,7 @@ impl GameEngine {
                     })?;
                 cmd.args(["-L", core]).arg(&rom);
                 cmd.current_dir(Path::new(&executable).parent().unwrap_or(Path::new(".")));
-                return self.spawn_and_track(game, cmd);
+                return self.spawn_and_track(game, cmd, "emulator");
             }
             if !rom_format_supported(&game.platform_id, emulator_id, &rom) {
                 return Err(format!(
@@ -1169,19 +1336,20 @@ impl GameEngine {
             ));
         };
 
-        self.spawn_and_track(game, command)
+        self.spawn_and_track(game, command, launch_method)
     }
 
     fn spawn_and_track(
         &self,
         game: GameItem,
         mut command: Command,
+        launch_method: &str,
     ) -> Result<EngineSession, String> {
         {
             let data = self.lock_data()?;
             if data.sessions.iter().any(|session| {
                 session.game_id == game.id
-                    && session.result == "running"
+                    && (session.result == "running" || session.result == "handoff_requested")
                     && session.process_id.is_some_and(is_process_alive)
             }) {
                 return Err("El juego ya tiene un proceso activo.".to_owned());
@@ -1199,10 +1367,15 @@ impl GameEngine {
         let child = command
             .spawn()
             .map_err(|error| format!("No se pudo iniciar el proceso: {error}"))?;
-        self.track_child(game, child)
+        self.track_child(game, child, launch_method)
     }
 
-    fn track_child(&self, game: GameItem, mut child: Child) -> Result<EngineSession, String> {
+    fn track_child(
+        &self,
+        game: GameItem,
+        mut child: Child,
+        launch_method: &str,
+    ) -> Result<EngineSession, String> {
         let started_at_iso = now_iso();
         let session = EngineSession {
             id: format!(
@@ -1221,7 +1394,12 @@ impl GameEngine {
             ended_at_iso: None,
             duration_seconds: None,
             exit_code: None,
-            result: "running".to_owned(),
+            launch_method: launch_method.to_owned(),
+            result: if launch_method == "delegated" {
+                "handoff_requested".to_owned()
+            } else {
+                "running".to_owned()
+            },
         };
         {
             let mut data = self.lock_data()?;
@@ -1244,7 +1422,13 @@ impl GameEngine {
                     record.ended_at_iso = Some(ended_at.clone());
                     record.duration_seconds = Some(started.elapsed().as_secs());
                     record.exit_code = result.ok().and_then(|status| status.code());
-                    record.result = if record.exit_code == Some(0) {
+                    record.result = if record.launch_method == "delegated" {
+                        if record.exit_code == Some(0) {
+                            "handoff_completed".to_owned()
+                        } else {
+                            "handoff_failed".to_owned()
+                        }
+                    } else if record.exit_code == Some(0) {
                         "completed".to_owned()
                     } else {
                         "exited".to_owned()
@@ -1288,6 +1472,9 @@ fn load_engine_data(path: &Path) -> Result<EngineData, String> {
             if data.schema_version == 0 || data.schema_version == ENGINE_SCHEMA_VERSION =>
         {
             data.schema_version = ENGINE_SCHEMA_VERSION;
+            if raw.contains("\"metadataCredentials\"") {
+                save_engine_data(path, &data)?;
+            }
             Ok(data)
         }
         Ok(data) => Err(format!(
@@ -1326,7 +1513,10 @@ fn save_engine_data(path: &Path, data: &EngineData) -> Result<(), String> {
     file.write_all(&bytes)
         .and_then(|_| file.sync_all())
         .map_err(|error| format!("No se pudo escribir el catálogo temporal: {error}"))?;
-    if path.exists() {
+    let removing_legacy_credentials = path.exists()
+        && fs::read_to_string(path)
+            .is_ok_and(|contents| contents.contains("\"metadataCredentials\""));
+    if path.exists() && !removing_legacy_credentials {
         fs::copy(path, path.with_extension("json.bak"))
             .map_err(|error| format!("No se pudo respaldar el catálogo anterior: {error}"))?;
         #[cfg(windows)]
@@ -1334,7 +1524,13 @@ fn save_engine_data(path: &Path, data: &EngineData) -> Result<(), String> {
             .map_err(|error| format!("No se pudo reemplazar el catálogo anterior: {error}"))?;
     }
     fs::rename(&temp_path, path)
-        .map_err(|error| format!("No se pudo activar el catálogo guardado: {error}"))
+        .map_err(|error| format!("No se pudo activar el catálogo guardado: {error}"))?;
+    if removing_legacy_credentials {
+        fs::copy(path, path.with_extension("json.bak")).map_err(|error| {
+            format!("No se pudo actualizar la copia limpia del catálogo: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 fn parse_vdf(input: &str) -> Result<BTreeMap<String, VdfValue>, String> {
@@ -1698,6 +1894,14 @@ fn steam_launch_args(app_id: &str) -> Result<Vec<String>, String> {
         return Err("El AppID de Steam no es válido.".to_owned());
     }
     Ok(vec!["-applaunch".to_owned(), app_id.to_owned()])
+}
+
+fn launch_method_for_source(source_id: &str) -> &'static str {
+    match source_id {
+        "roms-emulator" => "emulator",
+        "direct-executable" => "direct",
+        _ => "delegated",
+    }
 }
 
 fn safe_child_path(base: &Path, child: &str) -> Option<PathBuf> {
@@ -3513,18 +3717,29 @@ fn validate_cached_asset(assets_dir: &Path, asset: &str) -> Result<(), String> {
 fn metadata_provider_status(
     provider_id: &str,
     credentials: &BTreeMap<String, BTreeMap<String, String>>,
+    activity: Option<&MetadataProviderActivity>,
     required_fields: &[&str],
     missing_reason: &str,
 ) -> MetadataProviderStatus {
     let configured = credentials
         .get(provider_id)
         .is_some_and(|fields| required_fields.iter().all(|key| fields.contains_key(*key)));
+    let activity = activity.cloned().unwrap_or_default();
+    let authenticated = activity.authenticated;
     MetadataProviderStatus {
         id: provider_id.to_owned(),
         configured,
         ready: configured,
+        authenticated,
+        last_query_iso: activity.last_query_iso,
+        last_result_count: activity.last_result_count,
+        last_error: activity.last_error.clone(),
         reason: if configured {
-            format!("{provider_id}: credenciales configuradas; búsquedas habilitadas.")
+            if authenticated {
+                format!("{provider_id}: última consulta autenticada correctamente.")
+            } else {
+                format!("{provider_id}: credenciales disponibles en memoria; autenticación aún no validada.")
+            }
         } else {
             missing_reason.to_owned()
         },
@@ -3537,49 +3752,221 @@ fn search_metadata_provider(
     platform_id: &str,
     credentials: Option<BTreeMap<String, String>>,
 ) -> Result<Vec<MetadataSearchCandidate>, String> {
+    search_metadata_provider_at(
+        provider_id,
+        title,
+        platform_id,
+        credentials,
+        &MetadataApiEndpoints::default(),
+    )
+}
+
+fn search_metadata_provider_at(
+    provider_id: &str,
+    title: &str,
+    platform_id: &str,
+    credentials: Option<BTreeMap<String, String>>,
+    endpoints: &MetadataApiEndpoints,
+) -> Result<Vec<MetadataSearchCandidate>, String> {
     let credentials = credentials
         .ok_or_else(|| format!("El proveedor {provider_id} no tiene credenciales configuradas."))?;
     match provider_id {
-        "igdb" => search_igdb(title, platform_id, &credentials),
-        "steamgriddb" => search_steamgriddb(title, &credentials),
-        "screenscraper" => search_screenscraper(title, platform_id, &credentials),
+        "igdb" => search_igdb_at(title, platform_id, &credentials, endpoints),
+        "steamgriddb" => search_steamgriddb_at(title, platform_id, &credentials, endpoints),
+        "screenscraper" => search_screenscraper_at(title, platform_id, &credentials, endpoints),
         _ => Err("Proveedor de metadatos no admitido.".to_owned()),
     }
 }
 
-fn search_igdb(
+fn send_provider_request(
+    send: impl FnMut() -> Result<reqwest::blocking::Response, reqwest::Error>,
+    provider: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    send_provider_request_optional(send, provider)?
+        .ok_or_else(|| format!("{provider} no encontró el recurso solicitado (HTTP 404)."))
+}
+
+fn send_provider_request_optional(
+    mut send: impl FnMut() -> Result<reqwest::blocking::Response, reqwest::Error>,
+    provider: &str,
+) -> Result<Option<reqwest::blocking::Response>, String> {
+    let response =
+        send().map_err(|_| format!("{provider}: no se pudo completar la conexión HTTPS."))?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        if retry_after.is_some_and(|seconds| seconds <= 2) {
+            thread::sleep(std::time::Duration::from_secs(
+                retry_after.unwrap_or_default(),
+            ));
+            let retry = send().map_err(|_| format!("{provider}: falló el reintento HTTPS."))?;
+            return if retry.status() == reqwest::StatusCode::NOT_FOUND {
+                Ok(None)
+            } else {
+                send_provider_response(retry, provider).map(Some)
+            };
+        }
+        return Err(match retry_after {
+            Some(seconds) => format!(
+                "{provider} limitó las solicitudes (HTTP 429); reintenta en {seconds} segundos."
+            ),
+            None => format!("{provider} limitó las solicitudes (HTTP 429); reintenta más tarde."),
+        });
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    send_provider_response(response, provider).map(Some)
+}
+
+fn send_provider_response(
+    response: reqwest::blocking::Response,
+    provider: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(format!(
+            "{provider} rechazó las credenciales (HTTP {}).",
+            status.as_u16()
+        ));
+    }
+    if provider == "Twitch" && status == reqwest::StatusCode::BAD_REQUEST {
+        return Err("Twitch rechazó las credenciales OAuth de IGDB (HTTP 400).".to_owned());
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        return Err(match retry_after {
+            Some(seconds) => format!(
+                "{provider} limitó las solicitudes (HTTP 429); reintenta en {seconds} segundos."
+            ),
+            None => format!("{provider} limitó las solicitudes (HTTP 429); reintenta más tarde."),
+        });
+    }
+    Err(format!("{provider} devolvió HTTP {}.", status.as_u16()))
+}
+
+fn screenscraper_platform_matches(game: &serde_json::Value, platform_id: &str) -> bool {
+    let Some(system) = game.get("systeme") else {
+        return false;
+    };
+    let mut system_names = Vec::new();
+    if let Some(name) = system.get("text").and_then(|value| value.as_str()) {
+        system_names.push(name);
+    }
+    if let Some(names) = system.get("noms").and_then(|value| value.as_array()) {
+        system_names.extend(
+            names
+                .iter()
+                .filter_map(|name| name.get("text").and_then(|value| value.as_str())),
+        );
+    }
+    let aliases: &[&str] = match platform_id {
+        "atari" => &["atari 2600", "atari"],
+        "nes" => &["nintendo nes", "nintendo entertainment system", "nes"],
+        "snes" => &["super nintendo", "super nes", "snes"],
+        "n64" => &["nintendo 64", "n64"],
+        "gb" => &["game boy"],
+        "gba" => &["game boy advance", "gba"],
+        "nds" => &["nintendo ds", "nds"],
+        "gamecube" => &["gamecube", "game cube"],
+        "wii" => &["nintendo wii"],
+        "ps1" => &["playstation", "psx"],
+        "ps2" => &["playstation 2", "ps2"],
+        "ps3" => &["playstation 3", "ps3"],
+        "psp" => &["playstation portable", "psp"],
+        "mastersystem" => &["master system"],
+        "genesis" => &["mega drive", "genesis"],
+        "dreamcast" => &["dreamcast"],
+        "mame" => &["arcade", "mame"],
+        "neogeo" => &["neo geo", "neogeo"],
+        "xbox" => &["xbox"],
+        "xbox360" => &["xbox 360"],
+        "pc" => &["pc", "windows"],
+        _ => &[],
+    };
+    system_names.iter().any(|name| {
+        let normalized_name = normalize_title(name);
+        aliases
+            .iter()
+            .any(|alias| normalized_name == normalize_title(alias))
+    })
+}
+
+fn search_igdb_at(
     title: &str,
     platform_id: &str,
     credentials: &BTreeMap<String, String>,
+    endpoints: &MetadataApiEndpoints,
 ) -> Result<Vec<MetadataSearchCandidate>, String> {
     let client_id = credentials
         .get("client_id")
         .ok_or_else(|| "IGDB requiere client_id.".to_owned())?;
-    let access_token = credentials
-        .get("access_token")
-        .ok_or_else(|| "IGDB requiere access_token.".to_owned())?;
-    let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
-    let platform_hint = igdb_platform_name(platform_id);
-    let body = format!(
-        "search \"{escaped}\"; fields id,name,summary,cover.image_id; limit 20; where category = (0,8,9);"
-    );
-    let response = reqwest::blocking::Client::new()
-        .post("https://api.igdb.com/v4/games")
-        .header("Client-ID", client_id)
-        .bearer_auth(access_token)
-        .header("Accept", "application/json")
-        .body(body)
-        .send()
-        .map_err(|error| format!("IGDB no respondió: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "IGDB devolvió HTTP {}.",
-            response.status().as_u16()
-        ));
+    let client_secret = credentials
+        .get("client_secret")
+        .ok_or_else(|| "IGDB requiere client_secret.".to_owned())?;
+    let title = title.trim();
+    if title.is_empty() || title.len() > 200 || title.chars().any(char::is_control) {
+        return Err("El título de búsqueda de IGDB no es válido.".to_owned());
     }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "No se pudo preparar la conexión con IGDB.".to_owned())?;
+    let token_response = send_provider_request(
+        || {
+            client
+                .post(&endpoints.twitch_oauth)
+                .form(&[
+                    ("client_id", client_id.as_str()),
+                    ("client_secret", client_secret.as_str()),
+                    ("grant_type", "client_credentials"),
+                ])
+                .send()
+        },
+        "Twitch",
+    )?;
+    let token_json: serde_json::Value = token_response
+        .json()
+        .map_err(|_| "Twitch devolvió una respuesta de autenticación inválida.".to_owned())?;
+    let access_token = token_json
+        .get("access_token")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Twitch no emitió un token de acceso para IGDB.".to_owned())?;
+    let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+    let game_platform_id = platform_id;
+    let igdb_platform_id = igdb_platform_id(game_platform_id);
+    let platform_clause = igdb_platform_id
+        .map(|id| format!(" & platforms = {id}"))
+        .unwrap_or_default();
+    let body = format!(
+        "search \"{escaped}\"; fields id,name,summary,cover.image_id,platforms; limit 20; where category = (0,8,9){platform_clause};"
+    );
+    let response = send_provider_request(
+        || {
+            client
+                .post(&endpoints.igdb_games)
+                .header("Client-ID", client_id)
+                .bearer_auth(access_token)
+                .header("Accept", "application/json")
+                .body(body.clone())
+                .send()
+        },
+        "IGDB",
+    )?;
     let json: serde_json::Value = response
         .json()
-        .map_err(|error| format!("IGDB devolvió JSON inválido: {error}"))?;
+        .map_err(|_| "IGDB devolvió JSON inválido.".to_owned())?;
     let mut candidates = Vec::new();
     if let Some(items) = json.as_array() {
         for item in items.iter().take(20) {
@@ -3596,18 +3983,21 @@ fn search_igdb(
                 .map(|image_id| {
                     format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{image_id}.jpg")
                 });
-            let exact = normalize_title(name) == normalize_title(title)
-                && (!item.get("platforms").is_some()
-                    || platform_hint.is_empty()
-                    || item
-                        .get("platforms")
-                        .and_then(|value| value.as_array())
-                        .is_some_and(|_| true));
+            let platform_matches = igdb_platform_id.is_some_and(|expected| {
+                item.get("platforms")
+                    .and_then(|value| value.as_array())
+                    .is_some_and(|platforms| {
+                        platforms
+                            .iter()
+                            .any(|value| value.as_u64() == Some(expected))
+                    })
+            });
+            let exact = normalize_title(name) == normalize_title(title) && platform_matches;
             candidates.push(MetadataSearchCandidate {
                 provider_id: "igdb".to_owned(),
                 external_id: id.to_string(),
                 title: name.to_owned(),
-                platform_id: platform_id.to_owned(),
+                platform_id: game_platform_id.to_owned(),
                 cover_url,
                 logo_url: None,
                 background_url: None,
@@ -3619,51 +4009,59 @@ fn search_igdb(
     Ok(candidates)
 }
 
-fn igdb_platform_name(platform_id: &str) -> &'static str {
+fn igdb_platform_id(platform_id: &str) -> Option<u64> {
     match platform_id {
-        "pc" => "PC",
-        "ps1" => "PlayStation",
-        "ps2" => "PlayStation 2",
-        "ps3" => "PlayStation 3",
-        "psp" => "PlayStation Portable",
-        "xbox" => "Xbox",
-        "xbox360" => "Xbox 360",
-        "gamecube" => "Nintendo GameCube",
-        "wii" => "Wii",
-        "nds" => "Nintendo DS",
-        "gba" => "Game Boy Advance",
-        "gb" => "Game Boy",
-        "n64" => "Nintendo 64",
-        "snes" => "Super Nintendo",
-        "nes" => "Nintendo Entertainment System",
-        _ => "",
+        "pc" => Some(6),
+        "ps1" => Some(7),
+        "ps2" => Some(8),
+        "ps3" => Some(9),
+        "psp" => Some(38),
+        "xbox" => Some(11),
+        "xbox360" => Some(12),
+        "gamecube" => Some(21),
+        "wii" => Some(5),
+        "nds" => Some(20),
+        "gba" => Some(24),
+        "gb" => Some(33),
+        "n64" => Some(4),
+        "snes" => Some(19),
+        "nes" => Some(18),
+        "mastersystem" => Some(64),
+        "genesis" => Some(29),
+        "dreamcast" => Some(23),
+        "neogeo" => Some(52),
+        "atari" => Some(59),
+        _ => None,
     }
 }
 
-fn search_steamgriddb(
+fn search_steamgriddb_at(
     title: &str,
+    platform_id: &str,
     credentials: &BTreeMap<String, String>,
+    endpoints: &MetadataApiEndpoints,
 ) -> Result<Vec<MetadataSearchCandidate>, String> {
     let api_key = credentials
         .get("api_key")
         .ok_or_else(|| "SteamGridDB requiere api_key.".to_owned())?;
     let encoded = percent_encode_segment(title);
-    let response = reqwest::blocking::Client::new()
-        .get(format!(
-            "https://www.steamgriddb.com/api/v2/search/autocomplete/{encoded}"
-        ))
-        .header("Authorization", format!("Bearer {api_key}"))
-        .send()
-        .map_err(|error| format!("SteamGridDB no respondió: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "SteamGridDB devolvió HTTP {}.",
-            response.status().as_u16()
-        ));
-    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "No se pudo preparar la conexión con SteamGridDB.".to_owned())?;
+    let search_url = format!("{}/{encoded}", endpoints.steamgriddb_search);
+    let response = send_provider_request(
+        || {
+            client
+                .get(&search_url)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .send()
+        },
+        "SteamGridDB",
+    )?;
     let json: serde_json::Value = response
         .json()
-        .map_err(|error| format!("SteamGridDB devolvió JSON inválido: {error}"))?;
+        .map_err(|_| "SteamGridDB devolvió JSON inválido.".to_owned())?;
     let mut candidates = Vec::new();
     if let Some(items) = json.get("data").and_then(|value| value.as_array()) {
         for item in items.iter().take(20) {
@@ -3673,43 +4071,54 @@ fn search_steamgriddb(
             let Some(id) = item.get("id").and_then(|value| value.as_u64()) else {
                 continue;
             };
-            let cover_url = reqwest::blocking::Client::new()
-                .get(format!(
-                    "https://www.steamgriddb.com/api/v2/grids/game/{id}?dimensions=600x900&types=static&limit=1"
-                ))
-                .header("Authorization", format!("Bearer {api_key}"))
-                .send()
-                .ok()
-                .filter(|response| response.status().is_success())
-                .and_then(|response| response.json::<serde_json::Value>().ok())
-                .and_then(|json| {
-                    json.get("data")
-                        .and_then(|value| value.as_array())
-                        .and_then(|items| items.first())
-                        .and_then(|item| item.get("url"))
-                        .and_then(|value| value.as_str())
-                        .map(str::to_owned)
-                });
+            let grids_url = format!(
+                "{}/{id}?dimensions=600x900&types=static&limit=1",
+                endpoints.steamgriddb_grids
+            );
+            let grids_response = send_provider_request_optional(
+                || {
+                    client
+                        .get(&grids_url)
+                        .header("Authorization", format!("Bearer {api_key}"))
+                        .send()
+                },
+                "SteamGridDB",
+            )?;
+            let cover_url = if let Some(grids_response) = grids_response {
+                let grids_json: serde_json::Value = grids_response.json().map_err(|_| {
+                    "SteamGridDB devolvió JSON inválido para la carátula.".to_owned()
+                })?;
+                grids_json
+                    .get("data")
+                    .and_then(|value| value.as_array())
+                    .and_then(|items| items.first())
+                    .and_then(|item| item.get("url"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+            } else {
+                None
+            };
             candidates.push(MetadataSearchCandidate {
                 provider_id: "steamgriddb".to_owned(),
                 external_id: id.to_string(),
                 title: name.to_owned(),
-                platform_id: "pc".to_owned(),
+                platform_id: platform_id.to_owned(),
                 cover_url,
                 logo_url: None,
                 background_url: None,
                 screenshot_urls: Vec::new(),
-                verified: normalize_title(name) == normalize_title(title),
+                verified: platform_id == "pc" && normalize_title(name) == normalize_title(title),
             });
         }
     }
     Ok(candidates)
 }
 
-fn search_screenscraper(
+fn search_screenscraper_at(
     title: &str,
     platform_id: &str,
     credentials: &BTreeMap<String, String>,
+    endpoints: &MetadataApiEndpoints,
 ) -> Result<Vec<MetadataSearchCandidate>, String> {
     let dev_id = credentials
         .get("dev_id")
@@ -3723,7 +4132,7 @@ fn search_screenscraper(
     let sspassword = credentials
         .get("sspassword")
         .ok_or_else(|| "ScreenScraper requiere sspassword.".to_owned())?;
-    let mut url = reqwest::Url::parse("https://www.screenscraper.fr/api2/jeuRecherche.php")
+    let mut url = reqwest::Url::parse(&endpoints.screenscraper_search)
         .map_err(|error| format!("URL ScreenScraper inválida: {error}"))?;
     url.query_pairs_mut()
         .append_pair("output", "json")
@@ -3735,19 +4144,29 @@ fn search_screenscraper(
             ("sspassword", sspassword.as_str()),
             ("recherche", title),
         ]);
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .send()
-        .map_err(|error| format!("ScreenScraper no respondió: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "ScreenScraper devolvió HTTP {}.",
-            response.status().as_u16()
-        ));
-    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "No se pudo preparar la conexión con ScreenScraper.".to_owned())?;
+    let response = send_provider_request(|| client.get(url.clone()).send(), "ScreenScraper")?;
     let json: serde_json::Value = response
         .json()
-        .map_err(|error| format!("ScreenScraper devolvió JSON inválido: {error}"))?;
+        .map_err(|_| "ScreenScraper devolvió JSON inválido.".to_owned())?;
+    let api_success = json
+        .get("header")
+        .and_then(|header| header.get("success"))
+        .map(|value| {
+            value.as_bool() == Some(false)
+                || value
+                    .as_str()
+                    .is_some_and(|success| success.eq_ignore_ascii_case("false"))
+        })
+        .unwrap_or(false);
+    if api_success {
+        return Err(
+            "ScreenScraper rechazó la autenticación o la solicitud según su API.".to_owned(),
+        );
+    }
     let mut candidates = Vec::new();
     if let Some(response_data) = json
         .get("response")
@@ -3791,6 +4210,7 @@ fn search_screenscraper(
                         }
                     })
                 });
+            let platform_matches = screenscraper_platform_matches(item, platform_id);
             candidates.push(MetadataSearchCandidate {
                 provider_id: "screenscraper".to_owned(),
                 external_id,
@@ -3800,7 +4220,7 @@ fn search_screenscraper(
                 logo_url: None,
                 background_url: None,
                 screenshot_urls: Vec::new(),
-                verified: normalize_title(name) == normalize_title(title),
+                verified: normalize_title(name) == normalize_title(title) && platform_matches,
             });
         }
     }
@@ -3811,43 +4231,15 @@ fn download_metadata_asset(
     assets_dir: &Path,
     game_id: &str,
     kind: &str,
+    provider_id: &str,
     url: &str,
 ) -> Result<String, String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|error| format!("URL de imagen inválida: {error}"))?;
-    if parsed.scheme() != "https" {
+    if parsed.scheme() != "https"
+        || !metadata_asset_host_allowed(provider_id, parsed.host_str().unwrap_or_default())
+    {
         return Err("Solo se permiten recursos HTTPS.".to_owned());
-    }
-    let response = reqwest::blocking::Client::new()
-        .get(parsed)
-        .send()
-        .map_err(|error| format!("No se pudo descargar el recurso: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "La descarga devolvió HTTP {}.",
-            response.status().as_u16()
-        ));
-    }
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let extension = if content_type.contains("png") {
-        "png"
-    } else if content_type.contains("webp") {
-        "webp"
-    } else if content_type.contains("jpeg") || content_type.contains("jpg") {
-        "jpg"
-    } else {
-        return Err("El recurso no tiene un formato de imagen admitido.".to_owned());
-    };
-    let bytes = response
-        .bytes()
-        .map_err(|error| format!("No se pudo leer el recurso: {error}"))?;
-    if bytes.len() > 10 * 1024 * 1024 {
-        return Err("El recurso excede el límite de caché de 10 MiB.".to_owned());
     }
     let provider_dir = assets_dir
         .join("metadata")
@@ -3855,14 +4247,94 @@ fn download_metadata_asset(
     fs::create_dir_all(&provider_dir)
         .map_err(|error| format!("No se pudo preparar la caché de imágenes: {error}"))?;
     let asset_hash = stable_hash(url);
+    let file_prefix = format!("{kind}-{asset_hash}.");
+    if let Ok(files) = fs::read_dir(&provider_dir) {
+        for file in files.flatten() {
+            let path = file.path();
+            if file.file_name().to_string_lossy().starts_with(&file_prefix) && path.is_file() {
+                if let Ok(bytes) = fs::read(&path) {
+                    if image_extension(&bytes).is_some() && bytes.len() <= 10 * 1024 * 1024 {
+                        return Ok(path
+                            .strip_prefix(assets_dir)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|_| "No se pudo preparar la descarga HTTPS.".to_owned())?;
+    let response = send_provider_request(|| client.get(parsed.clone()).send(), provider_id)?;
+    let final_url = response.url();
+    if final_url.scheme() != "https"
+        || !metadata_asset_host_allowed(provider_id, final_url.host_str().unwrap_or_default())
+    {
+        return Err("La redirección de la imagen salió del dominio autorizado.".to_owned());
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if let Some(length) = response.content_length() {
+        if length > 10 * 1024 * 1024 {
+            return Err("El recurso excede el límite de caché de 10 MiB.".to_owned());
+        }
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(10 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "No se pudo leer la imagen descargada.".to_owned())?;
+    if bytes.len() > 10 * 1024 * 1024 {
+        return Err("El recurso excede el límite de caché de 10 MiB.".to_owned());
+    }
+    let extension = image_extension(&bytes)
+        .ok_or_else(|| "El recurso descargado no contiene una imagen válida.".to_owned())?;
+    let type_matches = match extension {
+        "png" => content_type.contains("png"),
+        "jpg" => content_type.contains("jpeg") || content_type.contains("jpg"),
+        "webp" => content_type.contains("webp"),
+        _ => false,
+    };
+    if !type_matches {
+        return Err("El tipo de contenido no coincide con la imagen descargada.".to_owned());
+    }
     let file_name = format!("{kind}-{asset_hash}.{extension}");
     let path = provider_dir.join(file_name);
-    fs::write(&path, &bytes).map_err(|error| format!("No se pudo guardar la imagen: {error}"))?;
+    fs::write(&path, bytes).map_err(|error| format!("No se pudo guardar la imagen: {error}"))?;
     Ok(path
         .strip_prefix(assets_dir)
         .unwrap_or(&path)
         .to_string_lossy()
         .replace('\\', "/"))
+}
+
+fn metadata_asset_host_allowed(provider_id: &str, host: &str) -> bool {
+    match provider_id {
+        "igdb" => host == "igdb.com" || host.ends_with(".igdb.com"),
+        "steamgriddb" => host == "steamgriddb.com" || host.ends_with(".steamgriddb.com"),
+        "screenscraper" => host == "screenscraper.fr" || host.ends_with(".screenscraper.fr"),
+        _ => false,
+    }
+}
+
+fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
 }
 
 fn normalize_asset_id(value: &str) -> String {
@@ -3895,8 +4367,8 @@ pub fn match_metadata_candidates<'a>(
         .iter()
         .filter(|candidate| {
             candidate.platform_id == platform_id
-                && normalize_title(&candidate.title) == normalized
-                && (candidate.verified || candidate.confirmed_by_user)
+                && ((candidate.verified && normalize_title(&candidate.title) == normalized)
+                    || candidate.confirmed_by_user)
         })
         .collect()
 }
@@ -4047,6 +4519,63 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn start_fixture_server(
+        responses: Vec<(String, String, String)>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..read]);
+                    let header_end = bytes
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .map(|index| index + 4);
+                    if let Some(header_end) = header_end {
+                        let header_text = String::from_utf8_lossy(&bytes[..header_end]);
+                        let body_length = header_text
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or_default();
+                        if bytes.len() >= header_end + body_length {
+                            break;
+                        }
+                    }
+                }
+                requests.push(String::from_utf8_lossy(&bytes).into_owned());
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        (format!("http://{address}"), server)
     }
 
     #[test]
@@ -4374,12 +4903,44 @@ mod tests {
     }
 
     #[test]
+    fn manually_confirmed_metadata_can_override_title_mismatch_but_not_platform() {
+        let candidate = MetadataCacheEntry {
+            game_id: "game-1".to_owned(),
+            provider_id: "screenscraper".to_owned(),
+            external_id: "external-1".to_owned(),
+            title: "Star Quest: Edition".to_owned(),
+            platform_id: "ps2".to_owned(),
+            cover_path: None,
+            logo_path: None,
+            background_path: None,
+            screenshot_paths: Vec::new(),
+            verified: false,
+            confirmed_by_user: true,
+            cached_at_iso: now_iso(),
+        };
+        assert_eq!(
+            match_metadata_candidates("Star Quest", "ps2", &[candidate.clone()]).len(),
+            1
+        );
+        assert!(match_metadata_candidates("Star Quest", "psp", &[candidate]).is_empty());
+    }
+
+    #[test]
     fn steam_launch_arguments_reject_injection_and_preserve_numeric_app_id() {
         assert_eq!(
             steam_launch_args("123456").unwrap(),
             vec!["-applaunch", "123456"]
         );
         assert!(steam_launch_args("123; start calc").is_err());
+    }
+
+    #[test]
+    fn launch_method_distinguishes_direct_emulator_and_provider_handoff() {
+        assert_eq!(launch_method_for_source("direct-executable"), "direct");
+        assert_eq!(launch_method_for_source("roms-emulator"), "emulator");
+        for provider in ["steam", "epic", "gog", "heroic"] {
+            assert_eq!(launch_method_for_source(provider), "delegated");
+        }
     }
 
     #[test]
@@ -4589,21 +5150,243 @@ mod tests {
             "igdb".to_owned(),
             BTreeMap::from([
                 ("client_id".to_owned(), "client".to_owned()),
-                ("access_token".to_owned(), "token".to_owned()),
+                ("client_secret".to_owned(), "secret".to_owned()),
             ]),
         );
         let status = metadata_provider_status(
             "igdb",
             &credentials,
-            &["client_id", "access_token"],
+            None,
+            &["client_id", "client_secret"],
             "missing",
         );
         assert!(status.configured);
         assert!(status.ready);
-        let missing =
-            metadata_provider_status("steamgriddb", &credentials, &["api_key"], "missing api key");
+        assert!(!status.authenticated);
+        let missing = metadata_provider_status(
+            "steamgriddb",
+            &credentials,
+            None,
+            &["api_key"],
+            "missing api key",
+        );
         assert!(!missing.configured);
         assert_eq!(missing.reason, "missing api key");
+    }
+
+    #[test]
+    fn credentials_are_ephemeral_and_legacy_plaintext_is_removed_with_safe_backup() {
+        let root = temp_dir("metadata-credentials");
+        let path = root.join("game-engine.json");
+        fs::write(
+            &path,
+            r#"{"schemaVersion":1,"metadataCredentials":{"igdb":{"client_id":"legacy-secret","client_secret":"legacy-secret"}}}"#,
+        )
+        .unwrap();
+        let engine = GameEngine::open(path.clone()).unwrap();
+        let statuses = engine.metadata_providers().unwrap();
+        assert!(!statuses[0].configured);
+        for stored_path in [&path, &root.join("game-engine.json.bak")] {
+            let contents = fs::read_to_string(stored_path).unwrap();
+            assert!(!contents.contains("metadataCredentials"));
+            assert!(!contents.contains("legacy-secret"));
+        }
+        let statuses = engine
+            .set_metadata_credentials(MetadataCredentials {
+                provider_id: "igdb".to_owned(),
+                fields: BTreeMap::from([
+                    ("client_id".to_owned(), "session-client".to_owned()),
+                    ("client_secret".to_owned(), "session-secret".to_owned()),
+                ]),
+            })
+            .unwrap();
+        assert!(statuses[0].configured);
+        let contents = fs::read_to_string(path).unwrap();
+        assert!(!contents.contains("session-client"));
+        assert!(!contents.contains("session-secret"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_http_retry_uses_explicit_local_fixtures() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for (status, headers, body) in [
+                ("429 Too Many Requests", "Retry-After: 0\r\n", ""),
+                ("200 OK", "Content-Type: application/json\r\n", "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = reqwest::blocking::Client::new();
+        let url = format!("http://{address}/fixture");
+        let response = send_provider_request(|| client.get(&url).send(), "fixture-provider")
+            .expect("fixture retry should receive the successful response");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn igdb_fixture_validates_twitch_oauth_platform_filter_and_normalization() {
+        let (base, server) = start_fixture_server(vec![
+            (
+                "200 OK".to_owned(),
+                "Content-Type: application/json\r\n".to_owned(),
+                r#"{"access_token":"fixture-token","expires_in":3600,"token_type":"bearer"}"#
+                    .to_owned(),
+            ),
+            (
+                "200 OK".to_owned(),
+                "Content-Type: application/json\r\n".to_owned(),
+                r#"[{"id":42,"name":"Fixture Game","platforms":[12],"cover":{"image_id":"fixture-cover"}}]"#
+                    .to_owned(),
+            ),
+        ]);
+        let endpoints = MetadataApiEndpoints {
+            twitch_oauth: format!("{base}/oauth"),
+            igdb_games: format!("{base}/games"),
+            ..MetadataApiEndpoints::default()
+        };
+        let credentials = BTreeMap::from([
+            ("client_id".to_owned(), "fixture-client".to_owned()),
+            ("client_secret".to_owned(), "fixture-secret".to_owned()),
+        ]);
+        let candidates = search_metadata_provider_at(
+            "igdb",
+            "Fixture Game",
+            "xbox360",
+            Some(credentials),
+            &endpoints,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].verified);
+        assert_eq!(candidates[0].platform_id, "xbox360");
+        assert_eq!(
+            candidates[0].cover_url.as_deref(),
+            Some("https://images.igdb.com/igdb/image/upload/t_cover_big/fixture-cover.jpg")
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("POST /oauth "));
+        assert!(requests[0].contains("client_id=fixture-client"));
+        assert!(requests[0].contains("client_secret=fixture-secret"));
+        assert!(requests[1].starts_with("POST /games "));
+        let request = requests[1].to_ascii_lowercase();
+        assert!(request.contains("client-id: fixture-client"));
+        assert!(request.contains("authorization: bearer fixture-token"));
+        assert!(requests[1].contains("platforms = 12"));
+    }
+
+    #[test]
+    fn steamgriddb_fixture_normalizes_candidates_and_surfaces_auth_rejection() {
+        let (base, server) = start_fixture_server(vec![
+            (
+                "200 OK".to_owned(),
+                "Content-Type: application/json\r\n".to_owned(),
+                r#"{"data":[{"id":9,"name":"Grid Fixture"}]}"#.to_owned(),
+            ),
+            (
+                "200 OK".to_owned(),
+                "Content-Type: application/json\r\n".to_owned(),
+                r#"{"data":[{"url":"https://cdn2.steamgriddb.com/grid/fixture.png"}]}"#.to_owned(),
+            ),
+        ]);
+        let endpoints = MetadataApiEndpoints {
+            steamgriddb_search: format!("{base}/search"),
+            steamgriddb_grids: format!("{base}/grids"),
+            ..MetadataApiEndpoints::default()
+        };
+        let candidates = search_metadata_provider_at(
+            "steamgriddb",
+            "Grid Fixture",
+            "pc",
+            Some(BTreeMap::from([(
+                "api_key".to_owned(),
+                "fixture-api-key".to_owned(),
+            )])),
+            &endpoints,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].verified);
+        assert_eq!(candidates[0].platform_id, "pc");
+        assert_eq!(
+            candidates[0].cover_url.as_deref(),
+            Some("https://cdn2.steamgriddb.com/grid/fixture.png")
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-api-key"));
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-api-key"));
+    }
+
+    #[test]
+    fn screenscraper_fixture_requires_matching_system_for_verified_candidates() {
+        let (base, server) = start_fixture_server(vec![(
+            "200 OK".to_owned(),
+            "Content-Type: application/json\r\n".to_owned(),
+            r#"{"header":{"success":"true"},"response":{"jeu":[{"id":77,"noms":[{"text":"Fixture Game"}],"systeme":{"text":"Nintendo NES"},"medias":[{"type":"box-2D","url":"https://www.screenscraper.fr/cover.jpg"}]}]}}"#
+                .to_owned(),
+        )]);
+        let endpoints = MetadataApiEndpoints {
+            screenscraper_search: format!("{base}/search"),
+            ..MetadataApiEndpoints::default()
+        };
+        let credentials = BTreeMap::from([
+            ("dev_id".to_owned(), "fixture-dev".to_owned()),
+            ("dev_password".to_owned(), "fixture-dev-password".to_owned()),
+            ("ssid".to_owned(), "fixture-user".to_owned()),
+            ("sspassword".to_owned(), "fixture-user-password".to_owned()),
+        ]);
+        let candidates = search_metadata_provider_at(
+            "screenscraper",
+            "Fixture Game",
+            "nes",
+            Some(credentials),
+            &endpoints,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].verified);
+        assert_eq!(candidates[0].platform_id, "nes");
+        let request = server.join().unwrap().remove(0);
+        assert!(request.starts_with("GET /search?"));
+        assert!(request.contains("devid=fixture-dev"));
+        assert!(request.contains("recherche=Fixture+Game"));
+    }
+
+    #[test]
+    fn metadata_asset_host_and_image_signature_are_provider_scoped() {
+        assert!(metadata_asset_host_allowed("igdb", "images.igdb.com"));
+        assert!(!metadata_asset_host_allowed(
+            "igdb",
+            "images.steamgriddb.com"
+        ));
+        assert!(image_extension(b"\x89PNG\r\n\x1a\nfixture").is_some());
+        assert!(image_extension(b"not an image").is_none());
+    }
+
+    #[test]
+    fn igdb_platform_ids_are_explicit_and_unknown_platforms_stay_unverified() {
+        assert_eq!(igdb_platform_id("pc"), Some(6));
+        assert_eq!(igdb_platform_id("xbox360"), Some(12));
+        assert_eq!(igdb_platform_id("mame"), None);
     }
 
     #[test]

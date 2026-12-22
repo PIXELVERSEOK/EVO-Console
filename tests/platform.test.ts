@@ -429,7 +429,9 @@ async function runTests() {
     const launched = await linux.launchGame({ gameId: SAMPLE_LINUX_ROM_GAME.id });
     assert.equal(launched.ok, true);
     if (launched.ok) {
-      assert.equal(launched.launched, true);
+      assert.equal(launched.launched, false);
+      assert.equal(launched.launchMethod, 'emulator');
+      assert.equal(launched.launchState, 'emulator_started');
       assert.equal(launched.sourceId, 'roms-emulator');
       assert.equal(launched.emulatorId, 'pcsx2');
       assert.equal(launched.pid, 4242);
@@ -988,6 +990,7 @@ async function runTests() {
       endedAtIso: null,
       durationSeconds: null,
       exitCode: null,
+      launchMethod: 'delegated',
       result: 'running',
     };
     let launchArgs: Record<string, unknown> | undefined;
@@ -1061,7 +1064,9 @@ async function runTests() {
     assert.equal(launch.ok, true);
     assert.equal(launchArgs?.emulatorId, 'xemu');
     if (launch.ok) {
-      assert.equal(launch.launched, true);
+      assert.equal(launch.launched, false);
+      assert.equal(launch.launchMethod, 'delegated');
+      assert.equal(launch.launchState, 'handoff_requested');
       assert.equal(launch.mode, 'windows');
       assert.equal(launch.pid, 456);
     }

@@ -2,7 +2,7 @@ import { GameItem, GameVerificationStatus } from '../types/evo';
 
 export type MediaRole = 'cover' | 'banner' | 'thumb';
 export type MediaAspect = 'portrait' | 'landscape';
-export type GameMediaSource = 'official_local' | 'linux_scanner' | 'none';
+export type GameMediaSource = 'official_local' | 'linux_scanner' | 'metadata_provider' | 'none';
 
 /**
  * Decoupled media record mapping a gameId to verified artwork locations.

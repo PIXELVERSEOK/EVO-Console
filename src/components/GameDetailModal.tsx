@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { appDataDir, join } from '@tauri-apps/api/path';
 import {
   AlertCircle,
   CheckCircle2,
@@ -20,7 +22,11 @@ import {
 import { CONSOLES_BY_ID } from '../data/consoles';
 import { EMULATORS_BY_ID } from '../data/emulators';
 import { Dictionary } from '../data/i18n';
-import { getGameVerificationStatus, resolveGameMedia } from '../services/mediaResolver';
+import {
+  getGameVerificationStatus,
+  registerScannedGameMedia,
+  resolveGameMedia,
+} from '../services/mediaResolver';
 import { FAMILY_VISUAL_THEME, FamilyGlyph } from './EvoIdentity';
 import { GameCover } from './GameCover';
 import { ConsoleButton } from './ConsolePrimitives';
@@ -49,6 +55,7 @@ interface GameDetailModalProps {
     providerId: 'igdb' | 'screenscraper' | 'steamgriddb',
     externalId: string
   ) => Promise<void>;
+  onGetMetadataForGame?: (gameId: string) => Promise<GameMetadataCacheEntry[]>;
 }
 
 export function GameDetailModal({
@@ -68,13 +75,82 @@ export function GameDetailModal({
   metadataProviderStatuses,
   onSearchMetadata,
   onConfirmMetadata,
+  onGetMetadataForGame,
 }: GameDetailModalProps) {
   const [launchResult, setLaunchResult] = useState<GameLaunchResult | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
   const [selectedEmulatorId, setSelectedEmulatorId] = useState<string | null>(null);
   const [metadataCandidates, setMetadataCandidates] = useState<GameMetadataCacheEntry[]>([]);
+  const [metadataAssetUrls, setMetadataAssetUrls] = useState<Record<string, string>>({});
+  const [metadataLoadError, setMetadataLoadError] = useState<string | null>(null);
   const [metadataLoading, setMetadataLoading] = useState(false);
   const launchBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setMetadataCandidates([]);
+    setMetadataAssetUrls({});
+    setMetadataLoadError(null);
+    if (!game || !onGetMetadataForGame) return;
+    let active = true;
+    void onGetMetadataForGame(game.id)
+      .then((entries) => {
+        if (active) setMetadataCandidates(entries);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setMetadataLoadError(error instanceof Error ? error.message : String(error));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [game?.id, onGetMetadataForGame]);
+
+  useEffect(() => {
+    if (!metadataCandidates.length) return;
+    let active = true;
+    void (async () => {
+      const base = await appDataDir();
+      const urls: Record<string, string> = {};
+      for (const candidate of metadataCandidates) {
+        for (const [kind, relativePath] of [
+          ['cover', candidate.coverPath],
+          ['background', candidate.backgroundPath],
+        ] as const) {
+          if (!relativePath) continue;
+          const path = await join(base, 'assets', ...relativePath.split('/'));
+          urls[`${candidate.providerId}|${candidate.externalId}|${kind}`] = convertFileSrc(path);
+        }
+      }
+      if (!active) return;
+      setMetadataAssetUrls(urls);
+      registerScannedGameMedia(
+        metadataCandidates
+          .filter((candidate) => candidate.confirmedByUser)
+          .map((candidate) => ({
+            gameId: candidate.gameId,
+            coverUrl:
+              urls[`${candidate.providerId}|${candidate.externalId}|cover`] ?? undefined,
+            coverAspect: 'portrait' as const,
+            heroUrl:
+              urls[`${candidate.providerId}|${candidate.externalId}|background`] ?? undefined,
+            heroAspect: 'landscape' as const,
+            source: 'metadata_provider' as const,
+            verified: true,
+            originNote: candidate.providerId,
+            verifiedAtIso: candidate.cachedAtIso,
+          }))
+          .filter((entry) => entry.coverUrl || entry.heroUrl)
+      );
+    })().catch((error: unknown) => {
+      if (active) {
+        setMetadataLoadError(error instanceof Error ? error.message : String(error));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [metadataCandidates]);
 
   useEffect(() => {
     setLaunchResult(null);
@@ -409,12 +485,28 @@ export function GameDetailModal({
                     {language === 'es' ? 'Consultando proveedor…' : 'Searching provider…'}
                   </p>
                 )}
+                {metadataLoadError && (
+                  <p className="text-xs text-red-300">{metadataLoadError}</p>
+                )}
                 {metadataCandidates.map((candidate) => (
                   <div
                     key={`${candidate.providerId}-${candidate.externalId}`}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] px-3 py-2"
                   >
-                    <div>
+                    {metadataAssetUrls[
+                      `${candidate.providerId}|${candidate.externalId}|cover`
+                    ] && (
+                      <img
+                        src={
+                          metadataAssetUrls[
+                            `${candidate.providerId}|${candidate.externalId}|cover`
+                          ]
+                        }
+                        alt=""
+                        className="h-16 w-11 rounded object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-white">{candidate.title}</p>
                       <p className="mt-1 text-[11px] text-[#A1A1AA]">
                         {candidate.providerId} · {candidate.externalId} ·{' '}
@@ -431,16 +523,24 @@ export function GameDetailModal({
                       <ConsoleButton
                         variant={candidate.verified ? 'primary' : 'secondary'}
                         size="sm"
-                        onClick={() =>
-                          void onConfirmMetadata(
+                        onClick={async () => {
+                          await onConfirmMetadata(
                             candidate.gameId,
                             candidate.providerId as
                               | 'igdb'
                               | 'screenscraper'
                               | 'steamgriddb',
                             candidate.externalId
-                          )
-                        }
+                          );
+                          setMetadataCandidates((entries) =>
+                            entries.map((entry) =>
+                              entry.providerId === candidate.providerId &&
+                              entry.externalId === candidate.externalId
+                                ? { ...entry, confirmedByUser: true }
+                                : entry
+                            )
+                          );
+                        }}
                       >
                         {language === 'es' ? 'Confirmar' : 'Confirm'}
                       </ConsoleButton>
@@ -456,12 +556,29 @@ export function GameDetailModal({
                 <div>
                   <p className="font-semibold text-[#087EFF]">
                     {language === 'es'
-                      ? 'Lanzamiento confirmado por EVO'
-                      : 'Launch confirmed by EVO'}
+                      ? launchResult.launchMethod === 'delegated'
+                        ? 'Solicitud enviada al launcher'
+                        : launchResult.launchMethod === 'emulator'
+                          ? 'Emulador iniciado'
+                          : 'Proceso del juego iniciado'
+                      : launchResult.launchMethod === 'delegated'
+                        ? 'Request sent to launcher'
+                        : launchResult.launchMethod === 'emulator'
+                          ? 'Emulator started'
+                          : 'Game process started'}
                   </p>
                   <p className="font-mono-tabular mt-1 text-[#E5E7EB]">
                     {launchResult.emulatorId ?? launchResult.sourceId}
                     {launchResult.pid !== null ? ` · PID ${launchResult.pid}` : ''}
+                    {launchResult.launchMethod === 'delegated'
+                      ? language === 'es'
+                        ? ' · EVO no confirmó que el juego arrancara'
+                        : ' · EVO did not confirm the game started'
+                      : launchResult.launchMethod === 'emulator'
+                        ? language === 'es'
+                          ? ' · carga de ROM no confirmada'
+                          : ' · ROM load not confirmed'
+                        : ''}
                   </p>
                 </div>
               </div>

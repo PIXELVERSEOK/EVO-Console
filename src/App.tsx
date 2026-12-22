@@ -465,14 +465,19 @@ export default function App() {
       fullscreen: true,
       profileOverride: state.performance.activeProfile,
     });
-    if (result.ok && result.launched) {
+    if (result.ok) {
       playUiSound('confirm', state.settings.uiSoundsEnabled, state.settings.uiVolume);
       const nowIso = result.startedAtIso;
-      setState((prev) => ({
-        ...prev,
-        recentGameIds: [gameId, ...prev.recentGameIds.filter((id) => id !== gameId)].slice(0, 12),
-        lastPlayedMap: { ...prev.lastPlayedMap, [gameId]: nowIso },
-      }));
+      if (result.launched && result.launchMethod === 'direct') {
+        setState((prev) => ({
+          ...prev,
+          recentGameIds: [gameId, ...prev.recentGameIds.filter((id) => id !== gameId)].slice(
+            0,
+            12
+          ),
+          lastPlayedMap: { ...prev.lastPlayedMap, [gameId]: nowIso },
+        }));
+      }
       if (platform.platform.mode === 'windows') {
         void refreshNativeEngineCatalog().catch((error) =>
           pushNotification(
@@ -484,10 +489,28 @@ export default function App() {
       }
       const targetLabel = result.emulatorId ?? result.sourceId;
       pushNotification(
-        state.settings.language === 'es' ? 'Lanzamiento confirmado' : 'Launch confirmed',
-        state.settings.language === 'es'
-          ? `${targetLabel} iniciado correctamente.`
-          : `${targetLabel} started successfully.`,
+        result.launchMethod === 'delegated'
+          ? state.settings.language === 'es'
+            ? 'Solicitud enviada'
+            : 'Launch request sent'
+          : result.launchMethod === 'emulator'
+            ? state.settings.language === 'es'
+              ? 'Emulador iniciado'
+              : 'Emulator started'
+            : state.settings.language === 'es'
+              ? 'Juego iniciado'
+              : 'Game started',
+        result.launchMethod === 'delegated'
+          ? state.settings.language === 'es'
+            ? `Se envió la solicitud a ${targetLabel}; EVO no puede confirmar que el juego haya arrancado.`
+            : `The request was sent to ${targetLabel}; EVO cannot confirm that the game started.`
+          : result.launchMethod === 'emulator'
+            ? state.settings.language === 'es'
+              ? `Se inició ${targetLabel}; EVO no puede confirmar que la ROM haya cargado.`
+              : `${targetLabel} started; EVO cannot confirm that the ROM loaded.`
+            : state.settings.language === 'es'
+              ? `${targetLabel} inició correctamente.`
+              : `${targetLabel} started successfully.`,
         'info'
       );
     } else {
@@ -506,8 +529,9 @@ export default function App() {
     providerId: 'igdb' | 'screenscraper' | 'steamgriddb'
   ): Promise<GameMetadataCacheEntry[]> => {
     if (!platform.platform.searchMetadata) return [];
+    let candidates: GameMetadataCacheEntry[] = [];
     try {
-      return await platform.platform.searchMetadata(gameId, providerId);
+      candidates = await platform.platform.searchMetadata(gameId, providerId);
     } catch (error) {
       pushNotification(
         state.settings.language === 'es'
@@ -516,8 +540,21 @@ export default function App() {
         error instanceof Error ? error.message : String(error),
         'error'
       );
-      return [];
     }
+    if (platform.platform.getMetadataProviders) {
+      try {
+        setMetadataProviderStatuses(await platform.platform.getMetadataProviders());
+      } catch (error) {
+        pushNotification(
+          state.settings.language === 'es'
+            ? 'No se pudo actualizar el estado del proveedor'
+            : 'Could not refresh provider status',
+          error instanceof Error ? error.message : String(error),
+          'error'
+        );
+      }
+    }
+    return candidates;
   };
 
   const handleConfirmMetadata = async (
@@ -529,6 +566,15 @@ export default function App() {
     await platform.platform.confirmMetadata(gameId, providerId, externalId);
     await refreshNativeEngineCatalog();
   };
+
+  const handleGetMetadataForGame = useCallback(
+    async (gameId: string): Promise<GameMetadataCacheEntry[]> => {
+      const getter = platform.platform.getMetadataForGame;
+      if (!getter) return [];
+      return getter.call(platform.platform, gameId);
+    },
+    [platform.platform]
+  );
 
   const handleSaveEmulatorConfig = (emulatorId: string, config: EmulatorConfig) => {
     playUiSound('confirm', state.settings.uiSoundsEnabled, state.settings.uiVolume);
@@ -995,6 +1041,7 @@ export default function App() {
         metadataProviderStatuses={metadataProviderStatuses}
         onSearchMetadata={handleSearchMetadata}
         onConfirmMetadata={handleConfirmMetadata}
+        onGetMetadataForGame={handleGetMetadataForGame}
       />
 
       {/* EVO Quick Menu Overlay (always topmost when open) */}

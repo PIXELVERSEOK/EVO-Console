@@ -145,6 +145,14 @@ export function SettingsView({
 
   const installedEmuCount = emulatorStatuses.filter((e) => e.installed).length;
 
+  const submitMetadataCredentials = async (providerId: MetadataCredentials['providerId'], clear = false) => {
+    await onSetMetadataCredentials({
+      providerId,
+      fields: clear ? {} : metadataFields[providerId] ?? {},
+    });
+    setMetadataFields((previous) => ({ ...previous, [providerId]: {} }));
+  };
+
   const handleResetClick = () => {
     if (!confirmReset) {
       setConfirmReset(true);
@@ -693,22 +701,40 @@ export function SettingsView({
                                 {provider.id}
                               </span>
                               <span className="text-right text-xs text-[#A1A1AA]">
-                                {provider.ready
-                                  ? settings.language === 'es'
-                                    ? 'Configurado y listo'
-                                    : 'Configured and ready'
+                                {provider.configured
+                                  ? provider.authenticated
+                                    ? settings.language === 'es'
+                                      ? 'Autenticado en la última consulta'
+                                      : 'Authenticated on last query'
+                                    : settings.language === 'es'
+                                      ? 'Credenciales configuradas; autenticación pendiente'
+                                      : 'Credentials set; authentication pending'
                                   : provider.reason}
                               </span>
                             </div>
+                            <p className="text-[11px] text-[#A1A1AA]">
+                              {provider.lastQueryIso
+                                ? `${settings.language === 'es' ? 'Última consulta' : 'Last query'}: ${new Date(provider.lastQueryIso).toLocaleString()}${
+                                    provider.lastResultCount !== null
+                                      ? ` · ${provider.lastResultCount} ${settings.language === 'es' ? 'resultados' : 'results'}`
+                                      : ''
+                                  }`
+                                : settings.language === 'es'
+                                  ? 'Sin consultas todavía.'
+                                  : 'No searches yet.'}
+                            </p>
+                            {provider.lastError && (
+                              <p className="text-[11px] text-red-300">{provider.lastError}</p>
+                            )}
                             {provider.id === 'igdb' && (
                               <div className="grid gap-2 sm:grid-cols-2">
                                 {[
                                   ['client_id', 'Client ID'],
-                                  ['access_token', 'Access token'],
+                                  ['client_secret', 'Client Secret'],
                                 ].map(([field, label]) => (
                                   <input
                                     key={field}
-                                    type={field === 'access_token' ? 'password' : 'text'}
+                                    type={field === 'client_secret' ? 'password' : 'text'}
                                     value={metadataFields.igdb[field] ?? ''}
                                     onChange={(event) =>
                                       setMetadataFields((previous) => ({
@@ -767,30 +793,27 @@ export function SettingsView({
                               <ConsoleButton
                                 variant="secondary"
                                 size="sm"
-                                onClick={() =>
-                                  void onSetMetadataCredentials({
-                                    providerId: provider.id,
-                                    fields: metadataFields[provider.id] ?? {},
-                                  })
-                                }
+                                onClick={() => void submitMetadataCredentials(provider.id)}
                               >
-                                {settings.language === 'es' ? 'Guardar credenciales' : 'Save credentials'}
+                                {settings.language === 'es'
+                                  ? 'Usar en esta sesión'
+                                  : 'Use for this session'}
                               </ConsoleButton>
                               {provider.configured && (
                                 <ConsoleButton
                                   variant="ghost"
                                   size="sm"
-                                  onClick={() =>
-                                    void onSetMetadataCredentials({
-                                      providerId: provider.id,
-                                      fields: {},
-                                    })
-                                  }
+                                  onClick={() => void submitMetadataCredentials(provider.id, true)}
                                 >
                                   {settings.language === 'es' ? 'Quitar' : 'Clear'}
                                 </ConsoleButton>
                               )}
                             </div>
+                            <p className="text-[10px] text-[#71717A]">
+                              {settings.language === 'es'
+                                ? 'Las credenciales permanecen solo en memoria y se pierden al cerrar EVO.'
+                                : 'Credentials stay in memory only and are cleared when EVO closes.'}
+                            </p>
                           </div>
                         ))}
                       </div>
