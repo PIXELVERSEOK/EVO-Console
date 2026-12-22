@@ -11,6 +11,7 @@ import {
   Download,
   FileText,
   Gamepad2,
+  HeartPulse,
   History,
   Play,
   Radio,
@@ -31,6 +32,7 @@ import {
   TriggerLinearityChart,
 } from '../components/ControllerDiagnosticsCharts';
 import { ControllerVisualizer } from '../components/ControllerVisualizer';
+import { ControllerInnovationPanel } from '../components/ControllerInnovationPanel';
 import { PrecisionCalibrationStudio } from '../components/PrecisionCalibrationStudio';
 import { Dictionary } from '../data/i18n';
 import {
@@ -76,7 +78,7 @@ interface ControllerLabViewProps {
   platform: EvoPlatform;
 }
 
-type LabTabId = 'overview' | 'studio' | 'sticks' | 'telemetry' | 'suite' | 'reports';
+type LabTabId = 'overview' | 'studio' | 'innovation' | 'sticks' | 'telemetry' | 'suite' | 'reports';
 
 interface UnifiedGamepadSnapshot {
   key: string;
@@ -1271,6 +1273,11 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                     icon: Crosshair,
                   },
                   {
+                    id: 'innovation' as LabTabId,
+                    label: es ? 'Autopsia & DNA' : 'Autopsy & DNA',
+                    icon: HeartPulse,
+                  },
+                  {
                     id: 'sticks' as LabTabId,
                     label: es ? 'Sticks y Drift' : 'Sticks & Drift',
                     icon: Sliders,
@@ -1388,6 +1395,53 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                 profile={profile}
                 rawAxes={activePad.axes}
                 language={language}
+              />
+            )}
+
+            {/* TAB 3: INNOVATION & AUTOPSY */}
+            {activeTab === 'innovation' && (
+              <ControllerInnovationPanel
+                profile={profile}
+                nativeDevice={activePad.nativeDevice}
+                source={activePad.source}
+                axes={activePad.axes}
+                leftDrift={leftDrift}
+                rightDrift={rightDrift}
+                leftTravel={leftTravel}
+                rightTravel={rightTravel}
+                leftTrigger={leftTriggerEval}
+                rightTrigger={rightTriggerEval}
+                buttons={buttonDiagnostics}
+                polling={pollingStats}
+                intervalsMs={intervalsRef.current}
+                connectivity={connectivity}
+                report={buildDiagnosticReport({
+                  controllerId: activePad.id,
+                  profile,
+                  sampleRateHz,
+                  leftStickDrift: leftDrift,
+                  rightStickDrift: rightDrift,
+                  leftStickTravel: leftTravel,
+                  rightStickTravel: rightTravel,
+                  leftTrigger: leftTriggerEval,
+                  rightTrigger: rightTriggerEval,
+                  buttons: buttonDiagnostics,
+                  polling: pollingStats,
+                  vibration: {
+                    ...hapticStatus,
+                    supported: profile.capabilities.rumble,
+                    independentMotors: profile.capabilities.independentMotors,
+                    note: hapticStatus.note || labels.vibrationUnavailable,
+                  },
+                  battery: activePad.nativeDevice?.battery ?? null,
+                  connectivity,
+                  language,
+                })}
+                history={historyList}
+                language={language}
+                onRunQuickTest={() => startAutomatedSuite('quick')}
+                onCancelQuickTest={cancelAutomatedSuite}
+                quickTesting={Boolean(suiteRunning)}
               />
             )}
 

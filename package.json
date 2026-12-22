@@ -17,7 +17,7 @@
     "clean": "node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/platform.test.ts && tsx tests/controllerLab.test.ts && tsx tests/precisionCalibration.test.ts",
+    "test": "tsx tests/platform.test.ts && tsx tests/controllerLab.test.ts && tsx tests/precisionCalibration.test.ts && tsx tests/controllerInnovation.test.ts",
     "daemon:start": "tsx daemon/index.ts",
     "daemon:typecheck": "tsc -p daemon/tsconfig.json --noEmit",
     "daemon:test": "tsx tests/daemon.test.ts",
