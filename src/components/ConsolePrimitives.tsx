@@ -165,8 +165,8 @@ export function ConsoleSwitch({
         }`}
       >
         <span
-          className={`absolute top-1 h-5 w-5 rounded-full bg-[#F5D400] shadow-md transition-transform duration-200 ${
-            checked ? 'translate-x-6' : 'translate-x-1'
+          className={`absolute top-1 h-5 w-5 rounded-full shadow-md transition-transform duration-200 ${
+            checked ? 'translate-x-6 bg-[#050607]' : 'translate-x-1 bg-white'
           }`}
         />
       </span>

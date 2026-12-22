@@ -174,12 +174,18 @@ export function TopBar({
                 ? `${dict.controls.gamepadConnected}: ${gamepads[0].id}`
                 : dict.controls.noGamepad
             }
-            className={`hidden h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap transition-colors sm:flex ${
+            className={`hidden h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-all sm:flex ${
               gamepads.length > 0
-                ? 'bg-[#087EFF]/16 text-[#087EFF] ring-1 ring-inset ring-[#087EFF]/35'
-                : 'text-[#A1A1AA] hover:bg-[#FFE54D]/[0.08] hover:text-[#FFFFFF]'
+                ? 'bg-[#087EFF]/16 text-[#60B4FF] ring-1 ring-inset ring-[#087EFF]/45 shadow-[0_0_16px_rgba(8,126,255,0.2)] hover:bg-[#087EFF]/24'
+                : 'text-[#A1A1AA] hover:bg-white/[0.07] hover:text-[#FFFFFF]'
             }`}
           >
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 rounded-full ${
+                gamepads.length > 0 ? 'bg-[#087EFF] shadow-[0_0_8px_#087EFF]' : 'bg-white/25'
+              }`}
+            />
             <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="font-mono-tabular">{gamepads.length}</span>
           </button>

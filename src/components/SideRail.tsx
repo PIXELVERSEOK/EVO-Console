@@ -59,15 +59,15 @@ function NavigationItems({
                   onClick={() => onSelectSection(section)}
                   aria-current={active ? 'page' : undefined}
                   title={collapsed ? dict.nav[section] : undefined}
-                  className={`group relative flex h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-xs font-semibold transition-colors ${
+                  className={`group relative flex h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-xs font-semibold transition-all duration-150 ${
                     active
-                      ? 'bg-[#F5D400] text-[#050607]'
-                      : 'text-[#A1A1AA] hover:bg-[#FFE54D]/[0.06] hover:text-white'
+                      ? 'bg-[#F5D400] text-[#050607] shadow-[0_8px_24px_rgba(245,212,0,0.22)]'
+                      : 'text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
                   } ${collapsed ? 'justify-center px-0' : ''}`}
                 >
                   {active && <span className="absolute inset-y-2 left-0 w-1 rounded-full bg-[#087EFF]" />}
                   <EvoNavGlyph section={section} active={active} className="h-5 w-5 shrink-0" />
-                  {!collapsed && <span className="truncate">{dict.nav[section]}</span>}
+                  {!collapsed && <span className="truncate tracking-[0.01em]">{dict.nav[section]}</span>}
                 </button>
               );
             })}

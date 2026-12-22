@@ -14,6 +14,7 @@ import {
   HardwareDetectionResult,
   GameEngineSession,
   NativeGameEngineCatalog,
+  NativeWindowsControllerDevice,
   NativeWindowsSystemInfo,
   MetadataProviderStatus,
   GameMetadataCacheEntry,
@@ -949,5 +950,35 @@ export class WindowsPlatformAdapter implements EvoPlatform {
 
   public async cancelLibraryScan(): Promise<void> {
     await this.invokeImpl('engine_cancel_scan');
+  }
+
+  public async getNativeControllers(): Promise<NativeWindowsControllerDevice[]> {
+    const raw = await this.invokeImpl('get_windows_controllers');
+    if (!Array.isArray(raw)) {
+      throw new Error('El puente Windows devolvió una lista de mandos inválida.');
+    }
+    const parsed: NativeWindowsControllerDevice[] = [];
+    for (const item of raw) {
+      if (!isRecord(item) || !isNonEmptyString(item.instanceId) || !isNonEmptyString(item.name)) {
+        continue;
+      }
+      const protocol =
+        item.protocol === 'XInput' ||
+        item.protocol === 'HID' ||
+        item.protocol === 'DirectInput'
+          ? item.protocol
+          : 'Desconocido';
+      parsed.push({
+        instanceId: item.instanceId,
+        name: item.name,
+        manufacturer: isNonEmptyString(item.manufacturer) ? item.manufacturer : null,
+        vendorId: isNonEmptyString(item.vendorId) ? item.vendorId : null,
+        productId: isNonEmptyString(item.productId) ? item.productId : null,
+        pnpClass: isNonEmptyString(item.pnpClass) ? item.pnpClass : null,
+        protocol,
+        status: isNonEmptyString(item.status) ? item.status : 'OK',
+      });
+    }
+    return parsed;
   }
 }

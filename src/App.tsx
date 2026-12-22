@@ -972,7 +972,11 @@ export default function App() {
           )}
 
           {activeSection === 'controller-lab' && (
-            <ControllerLabView language={state.settings.language} dict={dict} />
+            <ControllerLabView
+              language={state.settings.language}
+              dict={dict}
+              platform={platform.platform}
+            />
           )}
 
           {activeSection === 'settings' && (

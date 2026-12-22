@@ -119,6 +119,17 @@ export interface NativeWindowsSystemInfo {
   gpuNames: string[];
 }
 
+export interface NativeWindowsControllerDevice {
+  instanceId: string;
+  name: string;
+  manufacturer: string | null;
+  vendorId: string | null;
+  productId: string | null;
+  pnpClass: string | null;
+  protocol: 'XInput' | 'HID' | 'DirectInput' | 'Desconocido';
+  status: string;
+}
+
 export interface HardwareDetectionResult {
   source: 'browser-only' | 'linux-daemon' | 'windows-native';
   browserProbe: BrowserHardwareProbe;
@@ -322,6 +333,7 @@ export interface EvoPlatform {
     configPath: string | null
   ): Promise<NativeGameEngineCatalog>;
   cancelLibraryScan?(): Promise<void>;
+  getNativeControllers?(): Promise<NativeWindowsControllerDevice[]>;
   getPerformanceProfile(): Promise<PerformanceProfileState>;
   setPerformanceProfile(next: PerformanceProfileState): Promise<PerformanceProfileResult>;
 }

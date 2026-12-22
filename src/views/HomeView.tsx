@@ -68,7 +68,7 @@ export function HomeView({
   language,
   dict,
   activeProfile,
-  gamepads: _gamepads,
+  gamepads,
   showDemoMarkers,
   connection,
   emulatorStatuses,
@@ -151,8 +151,8 @@ export function HomeView({
   const emptyLibraryTitle =
     connection.mode === 'windows'
       ? language === 'es'
-        ? 'Biblioteca Windows pendiente'
-        : 'Windows library pending'
+        ? 'Sin juegos detectados en Windows'
+        : 'No Windows games detected'
       : connection.mode === 'linux'
         ? language === 'es'
           ? 'Sin juegos indexados en Linux'
@@ -163,8 +163,8 @@ export function HomeView({
   const emptyLibraryDescription =
     connection.mode === 'windows'
       ? language === 'es'
-        ? 'La detección de bibliotecas y el lanzamiento de juegos en Windows todavía no están implementados. EVO no inventa juegos ni instalaciones.'
-        : 'Windows game-library detection and launching are not implemented yet. EVO does not invent games or installations.'
+        ? 'Escanea tus bibliotecas de Steam, Epic, GOG, Heroic o añade carpetas de ROMs desde Configuración → Sistema.'
+        : 'Scan your Steam, Epic, GOG, Heroic libraries or add ROM folders in Settings → System.'
       : connection.mode === 'linux'
         ? language === 'es'
           ? 'EVO no mezcla datos DEMO cuando el modo LINUX está activo. Conecta el servicio local en Configuración → Sistema para cargar Steam, Heroic, Lutris, juegos nativos y ROMs.'
@@ -425,8 +425,8 @@ export function HomeView({
           )}
         </section>
 
-        {/* ROW 2: 3-COLUMN BENTO QUICK ACCESS */}
-        <section aria-label={dict.home.quickAccess} className="grid gap-4 md:grid-cols-3">
+        {/* ROW 2: 4-COLUMN BENTO QUICK ACCESS */}
+        <section aria-label={dict.home.quickAccess} className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <button
             type="button"
             onClick={() => onNavigate('library')}
@@ -507,6 +507,40 @@ export function HomeView({
             </div>
             <ArrowRight
               className="h-5 w-5 shrink-0 text-[#A1A1AA] transition-transform group-hover:translate-x-1 group-hover:text-[#FFFFFF]"
+              aria-hidden="true"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('controller-lab')}
+            className="evo-tile group relative flex items-center justify-between gap-4 overflow-hidden rounded-3xl border border-white/[0.08] p-6 text-left"
+            style={{
+              backgroundImage:
+                'radial-gradient(circle at 90% 10%, rgba(8,126,255,0.22) 0%, transparent 58%), linear-gradient(160deg, #0E1520 0%, #0D0F12 100%)',
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-4">
+              <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-[#087EFF]/18 text-[#087EFF] ring-1 ring-inset ring-[#087EFF]/35">
+                <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display truncate text-3xl leading-none font-extrabold tracking-wide text-[#FFFFFF]">
+                  {dict.controllerLab.title}
+                </p>
+                <p className="font-mono-tabular mt-1 truncate text-xs text-[#A1A1AA]">
+                  {gamepads.length > 0
+                    ? language === 'es'
+                      ? `${gamepads.length} mando(s) · Diagnóstico en vivo`
+                      : `${gamepads.length} controller(s) · Live diagnostics`
+                    : language === 'es'
+                      ? 'Drift, deadzone, ejes y vibración'
+                      : 'Drift, deadzone, axes & rumble'}
+                </p>
+              </div>
+            </div>
+            <ArrowRight
+              className="h-5 w-5 shrink-0 text-[#A1A1AA] transition-transform group-hover:translate-x-1 group-hover:text-[#087EFF]"
               aria-hidden="true"
             />
           </button>
