@@ -13,6 +13,7 @@ import {
   GameSourceProvider,
   HardwareDetectionResult,
   GameEngineSession,
+  NativeControllerScanResult,
   NativeGameEngineCatalog,
   NativeWindowsControllerDevice,
   NativeWindowsSystemInfo,
@@ -953,32 +954,71 @@ export class WindowsPlatformAdapter implements EvoPlatform {
   }
 
   public async getNativeControllers(): Promise<NativeWindowsControllerDevice[]> {
-    const raw = await this.invokeImpl('get_windows_controllers');
-    if (!Array.isArray(raw)) {
-      throw new Error('El puente Windows devolvió una lista de mandos inválida.');
+    const scan = await this.scanNativeControllers();
+    return scan.devices;
+  }
+
+  public async scanNativeControllers(): Promise<NativeControllerScanResult> {
+    const raw = await this.invokeImpl('controller_lab_scan');
+    if (!isRecord(raw) || !Array.isArray(raw.devices)) {
+      throw new Error('El puente Windows devolvió un escaneo de mandos inválido.');
     }
     const parsed: NativeWindowsControllerDevice[] = [];
-    for (const item of raw) {
-      if (!isRecord(item) || !isNonEmptyString(item.instanceId) || !isNonEmptyString(item.name)) {
+    for (const item of raw.devices) {
+      if (!isRecord(item) || !isNonEmptyString(item.id) || !isNonEmptyString(item.modelId)) {
         continue;
       }
-      const protocol =
-        item.protocol === 'XInput' ||
-        item.protocol === 'HID' ||
-        item.protocol === 'DirectInput'
-          ? item.protocol
-          : 'Desconocido';
       parsed.push({
-        instanceId: item.instanceId,
-        name: item.name,
-        manufacturer: isNonEmptyString(item.manufacturer) ? item.manufacturer : null,
+        id: item.id,
+        modelId: item.modelId,
+        modelName: isNonEmptyString(item.modelName) ? item.modelName : item.modelId,
+        family: isNonEmptyString(item.family) ? item.family : 'generic',
+        manufacturer: isNonEmptyString(item.manufacturer) ? item.manufacturer : 'Genérico',
+        product: isNonEmptyString(item.product) ? item.product : 'Controller',
+        serialNumber: isNonEmptyString(item.serialNumber) ? item.serialNumber : null,
         vendorId: isNonEmptyString(item.vendorId) ? item.vendorId : null,
         productId: isNonEmptyString(item.productId) ? item.productId : null,
-        pnpClass: isNonEmptyString(item.pnpClass) ? item.pnpClass : null,
-        protocol,
+        instanceId: isNonEmptyString(item.instanceId) ? item.instanceId : item.id,
+        devicePath: isNonEmptyString(item.devicePath) ? item.devicePath : null,
+        hidInterfaces: Array.isArray(item.hidInterfaces)
+          ? item.hidInterfaces.filter(isNonEmptyString)
+          : [],
+        protocol: isNonEmptyString(item.protocol) ? item.protocol : 'HID',
+        driverHint: isNonEmptyString(item.driverHint) ? item.driverHint : null,
         status: isNonEmptyString(item.status) ? item.status : 'OK',
+        readable: Boolean(item.readable),
+        readError: isNonEmptyString(item.readError) ? item.readError : null,
+        xinputSlot: typeof item.xinputSlot === 'number' ? item.xinputSlot : null,
+        supportsRumble: Boolean(item.supportsRumble),
+        buttonCount: typeof item.buttonCount === 'number' ? item.buttonCount : 0,
+        axisCount: typeof item.axisCount === 'number' ? item.axisCount : 0,
       });
     }
-    return parsed;
+    return {
+      devices: parsed,
+      scannedAtMs: typeof raw.scannedAtMs === 'number' ? raw.scannedAtMs : Date.now(),
+    };
+  }
+
+  public async startNativeControllerStream(): Promise<void> {
+    await this.invokeImpl('controller_lab_start_stream');
+  }
+
+  public async stopNativeControllerStream(): Promise<void> {
+    await this.invokeImpl('controller_lab_stop_stream');
+  }
+
+  public async vibrateNativeController(
+    deviceId: string,
+    strong: number,
+    weak: number,
+    durationMs: number
+  ): Promise<void> {
+    await this.invokeImpl('controller_lab_vibrate', {
+      deviceId,
+      strong,
+      weak,
+      durationMs,
+    });
   }
 }

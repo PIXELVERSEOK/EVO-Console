@@ -4,7 +4,9 @@ use std::{path::PathBuf, process::Command};
 use std::{thread, time::Duration};
 use tauri::{Manager, State};
 
+mod controller_engine;
 mod game_engine;
+use controller_engine::{ControllerService, NativeControllerDevice, NativeScanResult};
 use game_engine::{
     EngineAvailability, EngineCatalog, EngineSession, GameEngine, MetadataCacheEntry,
     MetadataCredentials, MetadataProviderStatus,
@@ -77,106 +79,35 @@ $gpus = @(Get-CimInstance -ClassName Win32_VideoController | ForEach-Object { $_
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsControllerDevice {
-    instance_id: String,
-    name: String,
-    manufacturer: Option<String>,
-    vendor_id: Option<String>,
-    product_id: Option<String>,
-    pnp_class: Option<String>,
-    protocol: String,
-    status: String,
+#[tauri::command]
+fn get_windows_controllers(service: State<'_, ControllerService>) -> Vec<NativeControllerDevice> {
+    service.scan().devices
 }
 
 #[tauri::command]
-fn get_windows_controllers() -> Result<Vec<WindowsControllerDevice>, String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const CONTROLLER_PROBE_SCRIPT: &str = r#"
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
-$ErrorActionPreference = 'Stop'
-$entities = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
-  $_.Status -eq 'OK' -and (
-    $_.PNPClass -eq 'Xbox360Peripherals' -or
-    $_.PNPClass -eq 'GameController' -or
-    ($_.PNPClass -eq 'HIDClass' -and (
-      $_.DeviceID -match 'IG_' -or
-      $_.Name -match '(?i)(controller|gamepad|xbox|dualshock|dualsense|playstation|switch pro|joystick|joy-con)'
-    ))
-  )
-})
-$results = foreach ($item in $entities) {
-  $devId = [string]$item.DeviceID
-  $vid = if ($devId -match 'VID_([0-9A-Fa-f]{4})') { $Matches[1].ToUpperInvariant() } else { $null }
-  $pid = if ($devId -match 'PID_([0-9A-Fa-f]{4})') { $Matches[1].ToUpperInvariant() } else { $null }
-  $protocol = if ($item.PNPClass -eq 'Xbox360Peripherals' -or $devId -match 'IG_') {
-    'XInput'
-  } elseif ($item.PNPClass -eq 'HIDClass') {
-    'HID'
-  } elseif ($item.PNPClass -eq 'GameController') {
-    'DirectInput'
-  } else {
-    'Desconocido'
-  }
-  [PSCustomObject]@{
-    instanceId = $devId
-    name = [string]$item.Name
-    manufacturer = if ($item.Manufacturer) { [string]$item.Manufacturer } else { $null }
-    vendorId = $vid
-    productId = $pid
-    pnpClass = if ($item.PNPClass) { [string]$item.PNPClass } else { $null }
-    protocol = $protocol
-    status = [string]$item.Status
-  }
+fn controller_lab_scan(service: State<'_, ControllerService>) -> NativeScanResult {
+    service.scan()
 }
-@($results) | ConvertTo-Json -Compress -Depth 3
-"#;
 
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                CONTROLLER_PROBE_SCRIPT,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|error| format!("No se pudo consultar dispositivos de mando: {error}"))?;
+#[tauri::command]
+fn controller_lab_start_stream(app: tauri::AppHandle, service: State<'_, ControllerService>) {
+    service.start_stream(app);
+}
 
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if detail.is_empty() {
-                format!(
-                    "La consulta de mandos Windows terminó con {}.",
-                    output.status
-                )
-            } else {
-                format!("La consulta de mandos Windows falló: {detail}")
-            });
-        }
+#[tauri::command]
+fn controller_lab_stop_stream(service: State<'_, ControllerService>) {
+    service.stop_stream();
+}
 
-        let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if raw.is_empty() || raw == "null" {
-            return Ok(Vec::new());
-        }
-        if raw.starts_with('{') {
-            let single: WindowsControllerDevice = serde_json::from_str(&raw)
-                .map_err(|error| format!("Respuesta inválida de mandos Windows: {error}"))?;
-            return Ok(vec![single]);
-        }
-        serde_json::from_str::<Vec<WindowsControllerDevice>>(&raw)
-            .map_err(|error| format!("Respuesta inválida de mandos Windows: {error}"))
-    }
-
-    #[cfg(not(windows))]
-    {
-        Ok(Vec::new())
-    }
+#[tauri::command]
+fn controller_lab_vibrate(
+    device_id: String,
+    strong: f64,
+    weak: f64,
+    duration_ms: u64,
+    service: State<'_, ControllerService>,
+) -> Result<(), String> {
+    service.vibrate(&device_id, strong, weak, duration_ms)
 }
 
 #[tauri::command]
@@ -350,6 +281,7 @@ pub fn run() {
             let engine =
                 GameEngine::open(data_path).map_err(|error| std::io::Error::other(error))?;
             app.manage(engine.clone());
+            app.manage(ControllerService::new());
 
             #[cfg(windows)]
             thread::spawn(move || {
@@ -369,6 +301,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_windows_system_info,
             get_windows_controllers,
+            controller_lab_scan,
+            controller_lab_start_stream,
+            controller_lab_stop_stream,
+            controller_lab_vibrate,
             engine_get_catalog,
             engine_rescan,
             engine_cancel_scan,

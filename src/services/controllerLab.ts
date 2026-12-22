@@ -241,11 +241,12 @@ export function matchNativeWindowsController(
 
   return (
     nativeControllers.find((dev) => {
-      const devLower = dev.name.toLowerCase();
+      const devLower = `${dev.product} ${dev.modelName}`.toLowerCase();
       return (
         (lower.includes('xbox') && devLower.includes('xbox')) ||
         (lower.includes('dualsense') && devLower.includes('dualsense')) ||
         (lower.includes('dualshock') && devLower.includes('dualshock')) ||
+        (lower.includes('playstation') && devLower.includes('playstation')) ||
         (lower.includes('pro controller') && devLower.includes('pro controller'))
       );
     }) ?? null
@@ -372,7 +373,12 @@ export function identifyControllerProfile(params: {
   let protocolSource: ControllerProfile['protocolSource'] = 'browser-api';
 
   if (nativeMatch && nativeMatch.protocol !== 'Desconocido') {
-    protocol = nativeMatch.protocol;
+    protocol =
+      nativeMatch.protocol === 'XInput' ||
+      nativeMatch.protocol === 'DirectInput' ||
+      nativeMatch.protocol === 'HID'
+        ? nativeMatch.protocol
+        : 'Gamepad API (Estándar)';
     protocolSource = 'windows-native';
   } else if (lower.includes('xinput') || modelId === 'xbox-360') {
     protocol = 'XInput';

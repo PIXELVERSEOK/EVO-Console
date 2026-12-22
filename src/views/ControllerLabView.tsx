@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
   Download,
@@ -22,21 +25,29 @@ import {
   buildDiagnosticReport,
   CONTROLLER_COMPATIBILITY_MATRIX,
   ControllerDiagnosticReport,
+  ControllerFamily,
+  ControllerModelId,
+  ControllerProfile,
   evaluateButtonDiagnostics,
   evaluateStickDrift,
   evaluateStickTravel,
   evaluateTriggerChannel,
   formatControllerReportMarkdown,
   identifyControllerProfile,
+  InputProtocol,
   loadSavedControllerReports,
-  matchNativeWindowsController,
   saveControllerReport,
   StickDriftResult,
   StickSample,
   StickTravelResult,
 } from '../services/controllerLab';
 import { Language } from '../types/evo';
-import { EvoPlatform, NativeWindowsControllerDevice } from '../types/platform';
+import {
+  EvoPlatform,
+  NativeControllerScanResult,
+  NativeControllerState,
+  NativeWindowsControllerDevice,
+} from '../types/platform';
 
 interface ControllerLabViewProps {
   language: Language;
@@ -44,8 +55,10 @@ interface ControllerLabViewProps {
   platform: EvoPlatform;
 }
 
-interface GamepadSnapshot {
-  index: number;
+interface UnifiedGamepadSnapshot {
+  key: string;
+  source: 'native' | 'browser';
+  browserIndex: number | null;
   id: string;
   mapping: string;
   connected: boolean;
@@ -53,6 +66,7 @@ interface GamepadSnapshot {
   buttons: Array<{ pressed: boolean; value: number }>;
   axes: number[];
   hasVibration: boolean;
+  nativeDevice?: NativeWindowsControllerDevice;
 }
 
 function readRawGamepads(): Gamepad[] {
@@ -62,32 +76,18 @@ function readRawGamepads(): Gamepad[] {
   return Array.from(navigator.getGamepads()).filter((pad): pad is Gamepad => Boolean(pad));
 }
 
-function snapshotGamepad(pad: Gamepad): GamepadSnapshot {
-  return {
-    index: pad.index,
-    id: pad.id,
-    mapping: pad.mapping,
-    connected: pad.connected,
-    timestamp: pad.timestamp,
-    buttons: pad.buttons.map((b) => ({ pressed: b.pressed, value: b.value })),
-    axes: Array.from(pad.axes),
-    hasVibration: Boolean(pad.vibrationActuator),
-  };
-}
-
-function buttonLabel(index: number, family: string, language: Language): string {
+function buttonLabel(index: number, family: string, modelId: string, language: Language): string {
   const es = language === 'es';
   if (family === 'playstation') {
+    const selectLabel = modelId === 'ps3' ? 'SELECT' : 'Share';
+    const startLabel = modelId === 'ps3' ? 'START' : 'Options';
     const ps = es
-      ? ['Cruz ✕', 'Círculo ○', 'Cuadrado □', 'Triángulo △', 'L1', 'R1', 'L2', 'R2', 'Share', 'Options', 'L3', 'R3', '↑', '↓', '←', '→', 'PS']
-      : ['Cross ✕', 'Circle ○', 'Square □', 'Triangle △', 'L1', 'R1', 'L2', 'R2', 'Share', 'Options', 'L3', 'R3', '↑', '↓', '←', '→', 'PS'];
+      ? ['Cruz ✕', 'Círculo ○', 'Cuadrado □', 'Triángulo △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS']
+      : ['Cross ✕', 'Circle ○', 'Square □', 'Triangle △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS'];
     return ps[index] ?? `B${index}`;
   }
   if (family === 'nintendo') {
-    const nin = es
-      ? ['B', 'A', 'Y', 'X', 'L', 'R', 'ZL', 'ZR', '-', '+', 'LS', 'RS', '↑', '↓', '←', '→', 'Home']
-      : ['B', 'A', 'Y', 'X', 'L', 'R', 'ZL', 'ZR', '-', '+', 'LS', 'RS', '↑', '↓', '←', '→', 'Home'];
-    return nin[index] ?? `B${index}`;
+    return ['B', 'A', 'Y', 'X', 'L', 'R', 'ZL', 'ZR', '-', '+', 'LS', 'RS', '↑', '↓', '←', '→', 'Home'][index] ?? `B${index}`;
   }
   const xbox = es
     ? ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Ver', 'Menú', 'LS', 'RS', '↑', '↓', '←', '→', 'Guía']
@@ -98,14 +98,18 @@ function buttonLabel(index: number, family: string, language: Language): string 
 export function ControllerLabView({ language, dict, platform }: ControllerLabViewProps) {
   const es = language === 'es';
   const labels = dict.controllerLab;
+  const runningInTauri = isTauri();
 
-  const [snapshots, setSnapshots] = useState<GamepadSnapshot[]>([]);
-  const [activeIndex, setActiveIndex] = useState<number>(0);
-  const [sampleRateHz, setSampleRateHz] = useState<number | null>(null);
+  const [browserSnapshots, setBrowserSnapshots] = useState<UnifiedGamepadSnapshot[]>([]);
   const [nativeDevices, setNativeDevices] = useState<NativeWindowsControllerDevice[]>([]);
-  const [nativeLoading, setNativeLoading] = useState(false);
+  const [nativeStates, setNativeStates] = useState<Record<string, NativeControllerState>>({});
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
 
-  // Interactive session tracking refs (kept outside React state to avoid GC churn at 60-120Hz)
+  const [selectedKey, setSelectedKey] = useState<string>('');
+  const [sampleRateHz, setSampleRateHz] = useState<number | null>(null);
+
+  // Interactive session tracking refs (avoid GC churn at 60-120Hz)
   const pressedHistoryRef = useRef<Set<number>>(new Set());
   const prevPressedRef = useRef<boolean[]>([]);
   const lastReleaseTimeRef = useRef<Record<number, number>>({});
@@ -113,6 +117,9 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
   const restingValuesRef = useRef<number[]>([]);
   const ltSamplesRef = useRef<number[]>([]);
   const rtSamplesRef = useRef<number[]>([]);
+
+  // Native Hz tracker
+  const nativeFramesRef = useRef({ count: 0, windowStart: performance.now() });
 
   // Drift & Travel state
   const [driftTesting, setDriftTesting] = useState(false);
@@ -142,51 +149,97 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
 
   const driftTestingRef = useRef(false);
   const travelRecordingRef = useRef(false);
+  const activeKeyRef = useRef('');
   driftTestingRef.current = driftTesting;
   travelRecordingRef.current = travelRecording;
 
-  const refreshNativeDevices = useCallback(async () => {
-    if (!platform.getNativeControllers) return;
-    setNativeLoading(true);
+  const handleScanDevices = useCallback(async () => {
+    setScanning(true);
+    setScanFeedback(null);
     try {
-      const devices = await platform.getNativeControllers();
-      setNativeDevices(devices);
-    } catch {
-      setNativeDevices([]);
+      if (platform.scanNativeControllers) {
+        const res = await platform.scanNativeControllers();
+        setNativeDevices(res.devices);
+        const readableCount = res.devices.filter((d) => d.readable).length;
+        setScanFeedback(
+          res.devices.length === 0
+            ? es
+              ? 'Escaneo completado: 0 dispositivos de mando detectados por Windows.'
+              : 'Scan complete: 0 controller devices detected by Windows.'
+            : es
+              ? `Escaneo completado: ${res.devices.length} dispositivo(s) detectado(s) (${readableCount} con lectura activa).`
+              : `Scan complete: ${res.devices.length} device(s) detected (${readableCount} readable).`
+        );
+      } else {
+        const pads = readRawGamepads();
+        setScanFeedback(
+          es
+            ? `Escaneo Gamepad API: ${pads.length} mando(s) activo(s).`
+            : `Gamepad API scan: ${pads.length} active controller(s).`
+        );
+      }
+    } catch (err) {
+      setScanFeedback(err instanceof Error ? err.message : String(err));
     } finally {
-      setNativeLoading(false);
+      setScanning(false);
     }
-  }, [platform]);
+  }, [es, platform]);
 
+  // Native Tauri Windows real-time event stream (SetupAPI + HID + XInput)
   useEffect(() => {
-    void refreshNativeDevices();
-  }, [refreshNativeDevices]);
+    if (!runningInTauri || !platform.startNativeControllerStream) return;
+    let active = true;
+    let unlistenDevices: (() => void) | null = null;
+    let unlistenStates: (() => void) | null = null;
 
-  const resetControllerSession = useCallback((initialButtons: Array<{ pressed: boolean; value: number }>) => {
-    pressedHistoryRef.current = new Set();
-    prevPressedRef.current = initialButtons.map((b) => b.pressed);
-    lastReleaseTimeRef.current = {};
-    chatterCountsRef.current = {};
-    restingValuesRef.current = initialButtons.map((b) => b.value);
-    ltSamplesRef.current = [];
-    rtSamplesRef.current = [];
-    driftLeftSamplesRef.current = [];
-    driftRightSamplesRef.current = [];
-    travelLeftSamplesRef.current = [];
-    travelRightSamplesRef.current = [];
-    setLeftDrift(null);
-    setRightDrift(null);
-    setLeftTravel(null);
-    setRightTravel(null);
-    setTestedCount(0);
-    setActiveReport(null);
-    setHapticStatus({ tested: false, passed: null, message: null });
-  }, []);
+    const setup = async () => {
+      unlistenDevices = await listen<NativeControllerScanResult>(
+        'evo://controllers-updated',
+        (event) => {
+          if (!active) return;
+          setNativeDevices(event.payload.devices);
+        }
+      );
 
-  // Poll Gamepad API via requestAnimationFrame only when at least one controller is present
+      unlistenStates = await listen<NativeControllerState[]>(
+        'evo://controller-states',
+        (event) => {
+          if (!active) return;
+          const map: Record<string, NativeControllerState> = {};
+          for (const st of event.payload) {
+            map[st.id] = st;
+          }
+          setNativeStates(map);
+
+          const now = performance.now();
+          nativeFramesRef.current.count += 1;
+          if (now - nativeFramesRef.current.windowStart >= 500) {
+            const hz = Math.round(
+              (nativeFramesRef.current.count * 1000) /
+                (now - nativeFramesRef.current.windowStart)
+            );
+            setSampleRateHz(hz);
+            nativeFramesRef.current = { count: 0, windowStart: now };
+          }
+        }
+      );
+
+      await platform.startNativeControllerStream?.();
+    };
+
+    void setup();
+
+    return () => {
+      active = false;
+      unlistenDevices?.();
+      unlistenStates?.();
+      void platform.stopNativeControllerStream?.();
+    };
+  }, [platform, runningInTauri]);
+
+  // Browser Gamepad API fallback (used when not in Tauri or when no native readable device is active)
   useEffect(() => {
     let rafId = 0;
-    let lastFrameTs = 0;
     let frameCount = 0;
     let hzWindowStart = performance.now();
     let mounted = true;
@@ -195,155 +248,239 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
       if (!mounted) return;
       const pads = readRawGamepads();
       if (pads.length === 0) {
-        setSnapshots([]);
-        setSampleRateHz(null);
+        setBrowserSnapshots([]);
         rafId = 0;
         return;
       }
 
-      const nextSnapshots = pads.map(snapshotGamepad);
-      setSnapshots(nextSnapshots);
-
-      const target =
-        nextSnapshots.find((p) => p.index === activeIndex) ?? nextSnapshots[0];
-
-      if (target) {
-        // Button press / chatter / resting tracking
-        target.buttons.forEach((btn, idx) => {
-          const prev = prevPressedRef.current[idx] ?? false;
-          if (btn.pressed) {
-            pressedHistoryRef.current.add(idx);
-            if (!prev) {
-              const lastRelease = lastReleaseTimeRef.current[idx] ?? 0;
-              if (lastRelease > 0 && now - lastRelease < 18) {
-                chatterCountsRef.current[idx] = (chatterCountsRef.current[idx] ?? 0) + 1;
-              }
-            }
-          } else if (prev) {
-            lastReleaseTimeRef.current[idx] = now;
-          }
-          prevPressedRef.current[idx] = btn.pressed;
-        });
-        setTestedCount(pressedHistoryRef.current.size);
-
-        if (target.buttons[6]) {
-          ltSamplesRef.current.push(target.buttons[6].value);
-          if (ltSamplesRef.current.length > 600) ltSamplesRef.current.shift();
-        }
-        if (target.buttons[7]) {
-          rtSamplesRef.current.push(target.buttons[7].value);
-          if (rtSamplesRef.current.length > 600) rtSamplesRef.current.shift();
-        }
-
-        const lx = target.axes[0] ?? 0;
-        const ly = target.axes[1] ?? 0;
-        const rx = target.axes[2] ?? 0;
-        const ry = target.axes[3] ?? 0;
-
-        if (driftTestingRef.current) {
-          driftLeftSamplesRef.current.push({ x: lx, y: ly });
-          driftRightSamplesRef.current.push({ x: rx, y: ry });
-        }
-
-        if (travelRecordingRef.current) {
-          travelLeftSamplesRef.current.push({ x: lx, y: ly });
-          travelRightSamplesRef.current.push({ x: rx, y: ry });
-          if (frameCount % 4 === 0) {
-            setLeftTravel(evaluateStickTravel(travelLeftSamplesRef.current));
-            setRightTravel(evaluateStickTravel(travelRightSamplesRef.current));
-          }
-        }
-      }
+      const next: UnifiedGamepadSnapshot[] = pads.map((pad) => ({
+        key: `browser-${pad.index}`,
+        source: 'browser',
+        browserIndex: pad.index,
+        id: pad.id,
+        mapping: pad.mapping,
+        connected: pad.connected,
+        timestamp: pad.timestamp,
+        buttons: pad.buttons.map((b) => ({ pressed: b.pressed, value: b.value })),
+        axes: Array.from(pad.axes),
+        hasVibration: Boolean(pad.vibrationActuator),
+      }));
+      setBrowserSnapshots(next);
 
       frameCount += 1;
-      if (now - hzWindowStart >= 500 && lastFrameTs > 0) {
-        const hz = Math.round((frameCount * 1000) / (now - hzWindowStart));
-        setSampleRateHz(hz);
+      if (now - hzWindowStart >= 500) {
+        if (!runningInTauri) {
+          setSampleRateHz(Math.round((frameCount * 1000) / (now - hzWindowStart)));
+        }
         frameCount = 0;
         hzWindowStart = now;
       }
-      lastFrameTs = now;
       rafId = window.requestAnimationFrame(tick);
     };
 
-    const handleConnectionChange = () => {
+    const handleChange = () => {
       const pads = readRawGamepads();
       if (pads.length === 0) {
-        setSnapshots([]);
-        setSampleRateHz(null);
+        setBrowserSnapshots([]);
         return;
       }
-      setActiveIndex((current) =>
-        pads.some((p) => p.index === current) ? current : pads[0].index
-      );
       if (!rafId) {
         frameCount = 0;
         hzWindowStart = performance.now();
         rafId = window.requestAnimationFrame(tick);
       }
-      void refreshNativeDevices();
     };
 
-    window.addEventListener('gamepadconnected', handleConnectionChange);
-    window.addEventListener('gamepaddisconnected', handleConnectionChange);
-    handleConnectionChange();
-
-    // Gentle fallback check every 600ms in case a browser exposes a gamepad without firing event
-    const fallbackTimer = window.setInterval(() => {
-      if (!rafId && readRawGamepads().length > 0) {
-        handleConnectionChange();
-      }
+    window.addEventListener('gamepadconnected', handleChange);
+    window.addEventListener('gamepaddisconnected', handleChange);
+    handleChange();
+    const timer = window.setInterval(() => {
+      if (!rafId && readRawGamepads().length > 0) handleChange();
     }, 600);
 
     return () => {
       mounted = false;
-      window.clearInterval(fallbackTimer);
+      window.clearInterval(timer);
       if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('gamepadconnected', handleConnectionChange);
-      window.removeEventListener('gamepaddisconnected', handleConnectionChange);
+      window.removeEventListener('gamepadconnected', handleChange);
+      window.removeEventListener('gamepaddisconnected', handleChange);
     };
-  }, [activeIndex, refreshNativeDevices]);
+  }, [runningInTauri]);
 
-  const activePad =
-    snapshots.find((pad) => pad.index === activeIndex) ?? snapshots[0] ?? null;
+  // Merge native devices + browser gamepads WITHOUT duplicating physical devices
+  const unifiedControllers = useMemo<UnifiedGamepadSnapshot[]>(() => {
+    const readableNative: UnifiedGamepadSnapshot[] = nativeDevices
+      .filter((dev) => dev.readable)
+      .map((dev) => {
+        const st = nativeStates[dev.id];
+        return {
+          key: `native-${dev.id}`,
+          source: 'native',
+          browserIndex: null,
+          id: `${dev.modelName} (${dev.vendorId ?? 'HID'}:${dev.productId ?? '0000'})`,
+          mapping: 'standard',
+          connected: st ? st.connected : true,
+          timestamp: st ? st.timestampMs : 0,
+          buttons: st
+            ? st.buttons
+            : Array.from({ length: Math.max(17, dev.buttonCount) }, () => ({
+                pressed: false,
+                value: 0,
+              })),
+          axes: st ? st.axes : [0, 0, 0, 0],
+          hasVibration: dev.supportsRumble,
+          nativeDevice: dev,
+        };
+      });
+
+    if (readableNative.length > 0) {
+      return readableNative;
+    }
+    return browserSnapshots;
+  }, [nativeDevices, nativeStates, browserSnapshots]);
+
+  const degradedNativeDevices = useMemo(
+    () => nativeDevices.filter((d) => !d.readable),
+    [nativeDevices]
+  );
+
+  const activePad = useMemo(() => {
+    if (unifiedControllers.length === 0) return null;
+    return (
+      unifiedControllers.find((c) => c.key === selectedKey) ?? unifiedControllers[0]
+    );
+  }, [unifiedControllers, selectedKey]);
+
+  activeKeyRef.current = activePad?.key ?? '';
+
+  const resetControllerSession = useCallback(
+    (initialButtons: Array<{ pressed: boolean; value: number }>) => {
+      pressedHistoryRef.current = new Set();
+      prevPressedRef.current = initialButtons.map((b) => b.pressed);
+      lastReleaseTimeRef.current = {};
+      chatterCountsRef.current = {};
+      restingValuesRef.current = initialButtons.map((b) => b.value);
+      ltSamplesRef.current = [];
+      rtSamplesRef.current = [];
+      driftLeftSamplesRef.current = [];
+      driftRightSamplesRef.current = [];
+      travelLeftSamplesRef.current = [];
+      travelRightSamplesRef.current = [];
+      setLeftDrift(null);
+      setRightDrift(null);
+      setLeftTravel(null);
+      setRightTravel(null);
+      setTestedCount(0);
+      setActiveReport(null);
+      setHapticStatus({ tested: false, passed: null, message: null });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!activePad) return;
     resetControllerSession(activePad.buttons);
-  }, [activePad?.id, activePad?.index, resetControllerSession]);
+  }, [activePad?.key, resetControllerSession]);
 
-  const nativeMatch = useMemo(
-    () => (activePad ? matchNativeWindowsController(activePad.id, nativeDevices) : null),
-    [activePad, nativeDevices]
-  );
+  // Process live input frames (button history, chatter, triggers, drift, travel)
+  useEffect(() => {
+    if (!activePad) return;
+    const now = performance.now();
 
-  const profile = useMemo(() => {
+    activePad.buttons.forEach((btn, idx) => {
+      const prev = prevPressedRef.current[idx] ?? false;
+      if (btn.pressed) {
+        pressedHistoryRef.current.add(idx);
+        if (!prev) {
+          const lastRelease = lastReleaseTimeRef.current[idx] ?? 0;
+          if (lastRelease > 0 && now - lastRelease < 18) {
+            chatterCountsRef.current[idx] = (chatterCountsRef.current[idx] ?? 0) + 1;
+          }
+        }
+      } else if (prev) {
+        lastReleaseTimeRef.current[idx] = now;
+      }
+      prevPressedRef.current[idx] = btn.pressed;
+    });
+
+    if (pressedHistoryRef.current.size !== testedCount) {
+      setTestedCount(pressedHistoryRef.current.size);
+    }
+
+    if (activePad.buttons[6]) {
+      ltSamplesRef.current.push(activePad.buttons[6].value);
+      if (ltSamplesRef.current.length > 600) ltSamplesRef.current.shift();
+    }
+    if (activePad.buttons[7]) {
+      rtSamplesRef.current.push(activePad.buttons[7].value);
+      if (rtSamplesRef.current.length > 600) rtSamplesRef.current.shift();
+    }
+
+    const lx = activePad.axes[0] ?? 0;
+    const ly = activePad.axes[1] ?? 0;
+    const rx = activePad.axes[2] ?? 0;
+    const ry = activePad.axes[3] ?? 0;
+
+    if (driftTestingRef.current) {
+      driftLeftSamplesRef.current.push({ x: lx, y: ly });
+      driftRightSamplesRef.current.push({ x: rx, y: ry });
+    }
+
+    if (travelRecordingRef.current) {
+      travelLeftSamplesRef.current.push({ x: lx, y: ly });
+      travelRightSamplesRef.current.push({ x: rx, y: ry });
+      if (travelLeftSamplesRef.current.length % 4 === 0) {
+        setLeftTravel(evaluateStickTravel(travelLeftSamplesRef.current));
+        setRightTravel(evaluateStickTravel(travelRightSamplesRef.current));
+      }
+    }
+  }, [activePad, testedCount]);
+
+  const profile = useMemo<ControllerProfile | null>(() => {
     if (!activePad) return null;
+    if (activePad.nativeDevice) {
+      const nd = activePad.nativeDevice;
+      const protocol: InputProtocol =
+        nd.protocol === 'XInput' || nd.protocol === 'DirectInput' || nd.protocol === 'HID'
+          ? nd.protocol
+          : 'HID';
+      return {
+        modelId: nd.modelId as ControllerModelId,
+        modelName: nd.modelName,
+        manufacturer: nd.manufacturer,
+        family: nd.family as ControllerFamily,
+        vendorId: nd.vendorId,
+        productId: nd.productId,
+        protocol,
+        protocolSource: 'windows-native',
+        capabilities: {
+          standardMapping: true,
+          analogTriggers: nd.modelId !== 'switch-pro',
+          rumble: nd.supportsRumble,
+          gyroExposed: false,
+          touchpadExposed: false,
+        },
+      };
+    }
+
     return identifyControllerProfile({
       id: activePad.id,
       mapping: activePad.mapping,
       buttonsCount: activePad.buttons.length,
       axesCount: activePad.axes.length,
       hasVibrationActuator: activePad.hasVibration,
-      nativeMatch,
     });
-  }, [activePad, nativeMatch]);
+  }, [activePad]);
 
   const lastSavedForPad = activePad ? savedReports[activePad.id] ?? null : null;
 
   const leftTriggerEval = useMemo(
-    () =>
-      ltSamplesRef.current.length > 0
-        ? evaluateTriggerChannel(ltSamplesRef.current)
-        : null,
-    [snapshots]
+    () => (ltSamplesRef.current.length > 0 ? evaluateTriggerChannel(ltSamplesRef.current) : null),
+    [activePad?.timestamp]
   );
   const rightTriggerEval = useMemo(
-    () =>
-      rtSamplesRef.current.length > 0
-        ? evaluateTriggerChannel(rtSamplesRef.current)
-        : null,
-    [snapshots]
+    () => (rtSamplesRef.current.length > 0 ? evaluateTriggerChannel(rtSamplesRef.current) : null),
+    [activePad?.timestamp]
   );
 
   const buttonDiagnostics = useMemo(() => {
@@ -384,7 +521,34 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
   };
 
   const runVibrationTest = async (mode: 'dual' | 'strong' | 'weak') => {
-    const rawPad = readRawGamepads().find((p) => p.index === activePad?.index);
+    if (!activePad) return;
+    const strong = mode === 'weak' ? 0 : 0.78;
+    const weak = mode === 'strong' ? 0 : 0.65;
+
+    if (activePad.nativeDevice && platform.vibrateNativeController) {
+      try {
+        await platform.vibrateNativeController(activePad.nativeDevice.id, strong, weak, 260);
+        setHapticStatus({
+          tested: true,
+          passed: true,
+          message: es
+            ? `Vibración nativa XInput (${mode}) ejecutada.`
+            : `Native XInput vibration (${mode}) executed.`,
+        });
+      } catch (err) {
+        setHapticStatus({
+          tested: true,
+          passed: false,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    const rawPad =
+      activePad.browserIndex !== null
+        ? readRawGamepads().find((p) => p.index === activePad.browserIndex)
+        : undefined;
     const actuator = rawPad?.vibrationActuator;
     if (!actuator) {
       setHapticStatus({
@@ -397,16 +561,15 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
     try {
       await actuator.playEffect('dual-rumble', {
         duration: 240,
-        strongMagnitude: mode === 'weak' ? 0 : 0.75,
-        weakMagnitude: mode === 'strong' ? 0 : 0.65,
+        strongMagnitude: strong,
+        weakMagnitude: weak,
       });
       setHapticStatus({
         tested: true,
         passed: true,
-        message:
-          es
-            ? `Pulso (${mode}) ejecutado correctamente.`
-            : `Haptic pulse (${mode}) executed successfully.`,
+        message: es
+          ? `Pulso (${mode}) ejecutado correctamente.`
+          : `Haptic pulse (${mode}) executed successfully.`,
       });
     } catch {
       setHapticStatus({
@@ -478,153 +641,120 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
     <div className="evo-view-enter">
       <div className="mx-auto max-w-[1960px] space-y-8 px-4 pt-6 pb-14 sm:px-6 lg:px-10 2xl:px-14">
         <ConsolePageHeader
-          kicker="EVO CONTROLLER LAB / HARDWARE DIAGNOSTICS"
+          kicker="EVO CONTROLLER LAB / NATIVE HID & XINPUT"
           title={labels.title}
           subtitle={
             es
-              ? 'Prueba interactiva en tiempo real, identificación de protocolo (XInput / DirectInput / HID), medición de drift, deadzone, recorrido e informe técnico.'
-              : 'Real-time interactive tester, protocol detection (XInput / DirectInput / HID), drift, deadzone, travel diagnostics, and technical reporting.'
+              ? 'Detección nativa en Windows (SetupAPI, HID, XInput, DsHidMini), identificación por VID/PID y visualización en tiempo real específica por modelo.'
+              : 'Native Windows detection (SetupAPI, HID, XInput, DsHidMini), VID/PID identification, and model-specific live visualization.'
           }
           actions={
-            activePad && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono-tabular inline-flex items-center gap-2 rounded-full bg-[#087EFF]/16 px-3.5 py-2 text-xs font-bold text-[#60B4FF] ring-1 ring-inset ring-[#087EFF]/35">
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  {sampleRateHz ? `${sampleRateHz} Hz` : 'LIVE'}
-                </span>
-                <ConsoleButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => resetControllerSession(activePad.buttons)}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  {es ? 'Reiniciar sesión' : 'Reset session'}
-                </ConsoleButton>
-                <ConsoleButton variant="primary" size="sm" onClick={generateReport}>
-                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                  {es ? 'Generar informe' : 'Generate report'}
-                </ConsoleButton>
-              </div>
-            )
+            <div className="flex flex-wrap items-center gap-2">
+              <ConsoleButton
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleScanDevices()}
+                disabled={scanning}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {es ? 'Escanear dispositivos' : 'Scan devices'}
+              </ConsoleButton>
+              {activePad && (
+                <>
+                  <span className="font-mono-tabular inline-flex items-center gap-2 rounded-full bg-[#087EFF]/16 px-3.5 py-2 text-xs font-bold text-[#60B4FF] ring-1 ring-inset ring-[#087EFF]/35">
+                    <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                    {sampleRateHz ? `${sampleRateHz} Hz` : 'LIVE'}
+                  </span>
+                  <ConsoleButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => resetControllerSession(activePad.buttons)}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {es ? 'Reiniciar' : 'Reset'}
+                  </ConsoleButton>
+                  <ConsoleButton variant="primary" size="sm" onClick={generateReport}>
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    {es ? 'Generar informe' : 'Generate report'}
+                  </ConsoleButton>
+                </>
+              )}
+            </div>
           }
         />
 
-        {/* EMPTY STATE WHEN NO GAMEPAD IS ACTIVE */}
-        {!activePad || !profile ? (
-          <div className="space-y-6">
-            <section className="evo-panel-strong relative overflow-hidden rounded-[32px] p-8 sm:p-12">
-              <div
-                aria-hidden="true"
-                className="evo-telemetry-grid pointer-events-none absolute inset-0 opacity-50"
-              />
-              <div className="relative z-10 mx-auto max-w-3xl text-center">
-                <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[#F5D400]/12 text-[#F5D400] ring-1 ring-inset ring-[#F5D400]/35">
-                  <Radio className="h-9 w-9" aria-hidden="true" />
-                </div>
-                <h2 className="font-display mt-6 text-4xl font-extrabold tracking-wide text-white sm:text-5xl">
-                  {es ? 'Conecta un mando para iniciar' : 'Connect a controller to begin'}
-                </h2>
-                <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-[#A1A1AA]">
-                  {es
-                    ? 'Conecta tu mando por USB-C / USB o Bluetooth en Windows 11 y pulsa cualquier botón para que Gamepad API active la lectura en vivo.'
-                    : 'Connect your controller via USB or Bluetooth on Windows 11 and press any button so Gamepad API activates live input.'}
-                </p>
-
-                <div className="mt-8 grid gap-3 text-left sm:grid-cols-3">
-                  {[
-                    {
-                      step: '01',
-                      title: es ? 'Conexión física o BT' : 'USB or Bluetooth',
-                      desc: es
-                        ? 'Soporta Xbox 360/One/Series, DualShock 3/4, DualSense, Switch Pro y USB HID.'
-                        : 'Supports Xbox 360/One/Series, DualShock 3/4, DualSense, Switch Pro, and USB HID.',
-                    },
-                    {
-                      step: '02',
-                      title: es ? 'Pulsa cualquier botón' : 'Press any button',
-                      desc: es
-                        ? 'El sistema despierta el descriptor de entrada al detectar la primera pulsación.'
-                        : 'The browser/WebView wakes the input descriptor on the first button press.',
-                    },
-                    {
-                      step: '03',
-                      title: es ? 'Diagnostica y exporta' : 'Diagnose & export',
-                      desc: es
-                        ? 'Mide drift, deadzone, recorrido de sticks, gatillos, botones y vibración.'
-                        : 'Measure drift, deadzone, stick travel, triggers, buttons, and rumble.',
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.step}
-                      className="rounded-2xl border border-white/[0.08] bg-[#0B0D11]/90 p-4"
-                    >
-                      <span className="font-mono-tabular text-[11px] font-bold text-[#F5D400]">
-                        PASO {item.step}
-                      </span>
-                      <p className="mt-1 text-sm font-bold text-white">{item.title}</p>
-                      <p className="mt-1 text-xs leading-relaxed text-[#A1A1AA]">{item.desc}</p>
-                    </div>
-                  ))}
-                </div>
-
-                {platform.getNativeControllers && (
-                  <div className="mt-6 flex justify-center">
-                    <ConsoleButton
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void refreshNativeDevices()}
-                      disabled={nativeLoading}
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${nativeLoading ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      {es
-                        ? 'Escanear dispositivos Windows PnP'
-                        : 'Scan Windows PnP devices'}
-                    </ConsoleButton>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            {nativeDevices.length > 0 && (
-              <section className="evo-panel rounded-3xl p-6">
-                <div className="mb-4 flex items-center justify-between">
-                  <h3 className="font-display text-2xl font-bold text-white">
-                    {es
-                      ? 'Dispositivos detectados en Windows (esperando activación)'
-                      : 'Windows devices detected (awaiting button press)'}
-                  </h3>
-                  <span className="font-mono-tabular text-xs text-[#087EFF]">
-                    {nativeDevices.length} PnP
-                  </span>
-                </div>
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {nativeDevices.map((dev) => (
-                    <div
-                      key={dev.instanceId}
-                      className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-4"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-bold text-white">{dev.name}</span>
-                        <span className="font-mono-tabular rounded-full bg-[#087EFF]/16 px-2.5 py-0.5 text-[10px] font-bold text-[#60B4FF]">
-                          {dev.protocol}
-                        </span>
-                      </div>
-                      <p className="font-mono-tabular mt-1.5 text-[11px] text-[#A1A1AA]">
-                        VID: {dev.vendorId ?? 'N/D'} · PID: {dev.productId ?? 'N/D'} ·{' '}
-                        {dev.manufacturer ?? 'Windows PnP'}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+        {scanFeedback && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-2xl border border-[#087EFF]/35 bg-[#087EFF]/10 px-4 py-3 text-xs font-semibold text-[#93C5FD]"
+          >
+            <span>{scanFeedback}</span>
           </div>
+        )}
+
+        {/* DEGRADED DEVICES WARNING (e.g. DsHidMini in unreadable mode) */}
+        {degradedNativeDevices.length > 0 && (
+          <section className="space-y-2">
+            {degradedNativeDevices.map((dev) => (
+              <div
+                key={dev.id}
+                className="flex items-start gap-3 rounded-2xl border border-[#F5D400]/40 bg-[#F5D400]/10 p-4 text-xs"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F5D400]" aria-hidden="true" />
+                <div>
+                  <p className="font-bold text-white">
+                    {dev.modelName} ({dev.vendorId}:{dev.productId}) —{' '}
+                    {es ? 'Detectado sin lectura activa' : 'Detected without readable input'}
+                  </p>
+                  <p className="mt-1 text-[#E5E7EB]">{dev.readError}</p>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* EMPTY STATE WHEN NO READABLE CONTROLLER IS ACTIVE */}
+        {!activePad || !profile ? (
+          <section className="evo-panel-strong relative overflow-hidden rounded-[32px] p-8 sm:p-12">
+            <div
+              aria-hidden="true"
+              className="evo-telemetry-grid pointer-events-none absolute inset-0 opacity-50"
+            />
+            <div className="relative z-10 mx-auto max-w-3xl text-center">
+              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[#F5D400]/12 text-[#F5D400] ring-1 ring-inset ring-[#F5D400]/35">
+                <Radio className="h-9 w-9" aria-hidden="true" />
+              </div>
+              <h2 className="font-display mt-6 text-4xl font-extrabold tracking-wide text-white sm:text-5xl">
+                {es ? 'Conecta un mando y pulsa Escanear' : 'Connect a controller and scan'}
+              </h2>
+              <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-[#A1A1AA]">
+                {es
+                  ? 'Conecta tu DualShock 3 (con DsHidMini), DualShock 4, DualSense, Xbox o mando USB HID y pulsa «Escanear dispositivos».'
+                  : 'Connect your DualShock 3 (with DsHidMini), DualShock 4, DualSense, Xbox, or USB HID gamepad and click Scan devices.'}
+              </p>
+
+              <div className="mt-7 flex justify-center">
+                <ConsoleButton
+                  variant="primary"
+                  size="lg"
+                  onClick={() => void handleScanDevices()}
+                  disabled={scanning}
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {es ? 'Escanear dispositivos' : 'Scan devices'}
+                </ConsoleButton>
+              </div>
+            </div>
+          </section>
         ) : (
           <>
-            {/* MAIN TELEMETRY + INTERACTIVE VISUALIZER */}
+            {/* MAIN TELEMETRY + MODEL-SPECIFIC INTERACTIVE VISUALIZER */}
             <section className="grid gap-6 xl:grid-cols-[0.85fr_1.15fr]">
               {/* Left Column: Device Overview, Protocol & Diagnostics */}
               <div className="space-y-5">
@@ -639,30 +769,40 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                         <span className="font-mono-tabular rounded-full bg-[#F5D400]/16 px-3 py-1 text-[10px] font-bold tracking-[0.12em] text-[#F5D400]">
                           {profile.protocol}
                         </span>
+                        {activePad.nativeDevice?.driverHint && (
+                          <span className="font-mono-tabular rounded-full bg-white/[0.08] px-3 py-1 text-[10px] font-semibold text-white">
+                            {activePad.nativeDevice.driverHint}
+                          </span>
+                        )}
                       </div>
                       <h2 className="font-display mt-3 text-3xl leading-none font-extrabold tracking-wide text-white">
                         {profile.modelName}
                       </h2>
-                      <p className="mt-1.5 text-xs text-[#A1A1AA]">{profile.manufacturer}</p>
+                      <p className="mt-1.5 text-xs text-[#A1A1AA]">
+                        {profile.manufacturer}
+                        {activePad.nativeDevice?.product
+                          ? ` · ${activePad.nativeDevice.product}`
+                          : ''}
+                      </p>
                     </div>
                     <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-[#F5D400] text-[#050607]">
                       <Gamepad2 className="h-6 w-6" aria-hidden="true" />
                     </div>
                   </div>
 
-                  {snapshots.length > 1 && (
+                  {unifiedControllers.length > 1 && (
                     <label className="mt-5 block space-y-1.5 text-xs">
                       <span className="font-mono-tabular font-bold text-[#A1A1AA] uppercase">
-                        {es ? 'Mando seleccionado' : 'Selected controller'} ({snapshots.length})
+                        {es ? 'Mando seleccionado' : 'Selected controller'} ({unifiedControllers.length})
                       </span>
                       <select
-                        value={activePad.index}
-                        onChange={(e) => setActiveIndex(Number(e.target.value))}
+                        value={activePad.key}
+                        onChange={(e) => setSelectedKey(e.target.value)}
                         className="evo-select h-11 w-full rounded-xl border border-white/[0.1] bg-[#0B0D11] px-3.5 text-sm text-white"
                       >
-                        {snapshots.map((item) => (
-                          <option key={item.index} value={item.index}>
-                            #{item.index + 1} · {item.id}
+                        {unifiedControllers.map((item, i) => (
+                          <option key={item.key} value={item.key}>
+                            #{i + 1} · {item.id}
                           </option>
                         ))}
                       </select>
@@ -681,10 +821,10 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                     </div>
                     <div className="rounded-xl border border-white/[0.06] bg-[#0B0D11] p-3">
                       <span className="font-mono-tabular block text-[10px] text-[#7E8594]">
-                        {es ? 'MAPEO / EJES' : 'MAPPING / AXES'}
+                        {es ? 'FUENTE / EJES' : 'SOURCE / AXES'}
                       </span>
                       <span className="font-mono-tabular text-xs font-bold text-white">
-                        {profile.capabilities.standardMapping ? 'standard' : 'raw'} ·{' '}
+                        {activePad.source === 'native' ? 'Windows Native' : 'Gamepad API'} ·{' '}
                         {activePad.axes.length}
                       </span>
                     </div>
@@ -698,19 +838,24 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                     </div>
                   </div>
 
-                  {/* Protocol source honesty note */}
-                  <p className="mt-4 flex items-start gap-2 rounded-xl border border-white/[0.06] bg-[#0B0D11] p-3 text-[11px] leading-relaxed text-[#A1A1AA]">
-                    <Usb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#087EFF]" aria-hidden="true" />
-                    <span>
-                      {profile.protocolSource === 'windows-native'
-                        ? es
-                          ? `Protocolo ${profile.protocol} verificado mediante dispositivo PnP de Windows.`
-                          : `Protocol ${profile.protocol} verified via Windows PnP device.`
-                        : es
-                          ? `Protocolo ${profile.protocol} inferido del descriptor Gamepad API. ${labels.browserNote}`
-                          : `Protocol ${profile.protocol} inferred from Gamepad API descriptor. ${labels.browserNote}`}
-                    </span>
-                  </p>
+                  {activePad.nativeDevice && (
+                    <div className="mt-4 space-y-1.5 rounded-xl border border-white/[0.06] bg-[#0B0D11] p-3 text-[11px] text-[#A1A1AA]">
+                      <div className="flex items-center gap-2 font-semibold text-white">
+                        <Usb className="h-3.5 w-3.5 text-[#087EFF]" aria-hidden="true" />
+                        <span>{activePad.nativeDevice.instanceId}</span>
+                      </div>
+                      {activePad.nativeDevice.hidInterfaces.map((iface, i) => (
+                        <p key={i} className="font-mono-tabular truncate pl-5 text-[10px]">
+                          {iface}
+                        </p>
+                      ))}
+                      {activePad.nativeDevice.serialNumber && (
+                        <p className="font-mono-tabular pl-5 text-[10px]">
+                          Serial: {activePad.nativeDevice.serialNumber}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {lastSavedForPad && (
                     <div className="mt-4 flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#0B0D11] px-3.5 py-2.5 text-xs">
@@ -932,7 +1077,7 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                 </div>
               </div>
 
-              {/* Right Column: Live Visual Schematic + Buttons Grid */}
+              {/* Right Column: Model-Specific Live Visual Schematic + Buttons Grid */}
               <div className="space-y-5">
                 <section className="evo-panel-strong rounded-[28px] p-6">
                   <div className="mb-4 flex items-center justify-between gap-3">
@@ -949,6 +1094,7 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                   </div>
 
                   <ControllerVisualizer
+                    modelId={profile.modelId}
                     family={profile.family}
                     buttons={activePad.buttons}
                     axes={activePad.axes}
@@ -1009,7 +1155,7 @@ export function ControllerLabView({ language, dict, platform }: ControllerLabVie
                         >
                           <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                             <span className="truncate">
-                              {buttonLabel(index, profile.family, language)}
+                              {buttonLabel(index, profile.family, profile.modelId, language)}
                             </span>
                             <span className="font-mono-tabular text-[10px]">
                               {Math.round(button.value * 100)}%

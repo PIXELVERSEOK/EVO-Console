@@ -120,14 +120,50 @@ export interface NativeWindowsSystemInfo {
 }
 
 export interface NativeWindowsControllerDevice {
-  instanceId: string;
-  name: string;
-  manufacturer: string | null;
+  id: string;
+  modelId: string;
+  modelName: string;
+  family: string;
+  manufacturer: string;
+  product: string;
+  serialNumber: string | null;
   vendorId: string | null;
   productId: string | null;
-  pnpClass: string | null;
-  protocol: 'XInput' | 'HID' | 'DirectInput' | 'Desconocido';
+  instanceId: string;
+  devicePath: string | null;
+  hidInterfaces: string[];
+  protocol: string;
+  driverHint: string | null;
   status: string;
+  readable: boolean;
+  readError: string | null;
+  xinputSlot: number | null;
+  supportsRumble: boolean;
+  buttonCount: number;
+  axisCount: number;
+}
+
+export interface NativeControllerButtonState {
+  pressed: boolean;
+  value: number;
+}
+
+export interface NativeControllerState {
+  id: string;
+  connected: boolean;
+  timestampMs: number;
+  sourceKind: string;
+  buttons: NativeControllerButtonState[];
+  axes: number[];
+  triggers: { left: number; right: number };
+  dpad: { up: boolean; down: boolean; left: boolean; right: boolean };
+  rawButtonCount: number;
+  rawAxisCount: number;
+}
+
+export interface NativeControllerScanResult {
+  devices: NativeWindowsControllerDevice[];
+  scannedAtMs: number;
 }
 
 export interface HardwareDetectionResult {
@@ -334,6 +370,15 @@ export interface EvoPlatform {
   ): Promise<NativeGameEngineCatalog>;
   cancelLibraryScan?(): Promise<void>;
   getNativeControllers?(): Promise<NativeWindowsControllerDevice[]>;
+  scanNativeControllers?(): Promise<NativeControllerScanResult>;
+  startNativeControllerStream?(): Promise<void>;
+  stopNativeControllerStream?(): Promise<void>;
+  vibrateNativeController?(
+    deviceId: string,
+    strong: number,
+    weak: number,
+    durationMs: number
+  ): Promise<void>;
   getPerformanceProfile(): Promise<PerformanceProfileState>;
   setPerformanceProfile(next: PerformanceProfileState): Promise<PerformanceProfileResult>;
 }

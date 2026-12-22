@@ -145,14 +145,27 @@ test('identifyControllerProfile classifies all 8 target controller families and 
 test('matchNativeWindowsController enriches protocol from Windows PnP metadata', () => {
   const nativeList: NativeWindowsControllerDevice[] = [
     {
-      instanceId: 'HID\\VID_045E&PID_0B12&IG_00\\1234',
-      name: 'Xbox Wireless Controller',
+      id: 'xinput-slot-0',
+      modelId: 'xbox-series',
+      modelName: 'Microsoft Xbox Series X|S Controller',
+      family: 'xbox',
       manufacturer: 'Microsoft',
+      product: 'Xbox Wireless Controller',
+      serialNumber: null,
       vendorId: '045E',
       productId: '0B12',
-      pnpClass: 'Xbox360Peripherals',
+      instanceId: 'HID\\VID_045E&PID_0B12&IG_00\\1234',
+      devicePath: null,
+      hidInterfaces: [],
       protocol: 'XInput',
+      driverHint: null,
       status: 'OK',
+      readable: true,
+      readError: null,
+      xinputSlot: 0,
+      supportsRumble: true,
+      buttonCount: 17,
+      axisCount: 4,
     },
   ];
   const matched = matchNativeWindowsController(
