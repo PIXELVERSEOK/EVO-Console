@@ -119,6 +119,40 @@ export interface NativeWindowsSystemInfo {
   gpuNames: string[];
 }
 
+export interface NativeBatteryInfo {
+  available: boolean;
+  levelLabel: string | null;
+  powerSource: 'wired' | 'wireless' | 'unknown';
+  note: string;
+}
+
+export interface NativeConnectivityEvent {
+  timestampMs: number;
+  kind: string;
+  deviceId: string;
+  detail: string;
+}
+
+export interface NativeConnectivityStats {
+  disconnectCount: number;
+  reconnectCount: number;
+  readErrors: number;
+  hidErrors: number;
+  xinputErrors: number;
+  protocolChanges: number;
+  events: NativeConnectivityEvent[];
+}
+
+export interface NativeVibrationResult {
+  sent: boolean;
+  commandLatencyMs: number;
+  strong: number;
+  weak: number;
+  durationMs: number;
+  error: string | null;
+  note: string;
+}
+
 export interface NativeWindowsControllerDevice {
   id: string;
   modelId: string;
@@ -127,6 +161,7 @@ export interface NativeWindowsControllerDevice {
   manufacturer: string;
   product: string;
   serialNumber: string | null;
+  firmwareVersion: string | null;
   vendorId: string | null;
   productId: string | null;
   instanceId: string;
@@ -139,6 +174,8 @@ export interface NativeWindowsControllerDevice {
   readError: string | null;
   xinputSlot: number | null;
   supportsRumble: boolean;
+  supportsIndependentMotors: boolean;
+  battery: NativeBatteryInfo;
   buttonCount: number;
   axisCount: number;
 }
@@ -152,6 +189,8 @@ export interface NativeControllerState {
   id: string;
   connected: boolean;
   timestampMs: number;
+  nativeTimestampUs: number;
+  packetNumber: number | null;
   sourceKind: string;
   buttons: NativeControllerButtonState[];
   axes: number[];
@@ -164,6 +203,7 @@ export interface NativeControllerState {
 export interface NativeControllerScanResult {
   devices: NativeWindowsControllerDevice[];
   scannedAtMs: number;
+  connectivity: NativeConnectivityStats;
 }
 
 export interface HardwareDetectionResult {
@@ -378,7 +418,7 @@ export interface EvoPlatform {
     strong: number,
     weak: number,
     durationMs: number
-  ): Promise<void>;
+  ): Promise<NativeVibrationResult>;
   getPerformanceProfile(): Promise<PerformanceProfileState>;
   setPerformanceProfile(next: PerformanceProfileState): Promise<PerformanceProfileResult>;
 }

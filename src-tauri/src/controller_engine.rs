@@ -7,6 +7,26 @@ use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeBatteryInfo {
+    pub available: bool,
+    pub level_label: Option<String>,
+    pub power_source: String,
+    pub note: String,
+}
+
+impl NativeBatteryInfo {
+    pub fn unavailable(note: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            level_label: None,
+            power_source: "unknown".to_owned(),
+            note: note.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeControllerDevice {
     pub id: String,
     pub model_id: String,
@@ -15,6 +35,7 @@ pub struct NativeControllerDevice {
     pub manufacturer: String,
     pub product: String,
     pub serial_number: Option<String>,
+    pub firmware_version: Option<String>,
     pub vendor_id: Option<String>,
     pub product_id: Option<String>,
     pub instance_id: String,
@@ -27,8 +48,43 @@ pub struct NativeControllerDevice {
     pub read_error: Option<String>,
     pub xinput_slot: Option<u32>,
     pub supports_rumble: bool,
+    pub supports_independent_motors: bool,
+    pub battery: NativeBatteryInfo,
     pub button_count: usize,
     pub axis_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeConnectivityEvent {
+    pub timestamp_ms: u64,
+    pub kind: String,
+    pub device_id: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeConnectivityStats {
+    pub disconnect_count: u32,
+    pub reconnect_count: u32,
+    pub read_errors: u32,
+    pub hid_errors: u32,
+    pub xinput_errors: u32,
+    pub protocol_changes: u32,
+    pub events: Vec<NativeConnectivityEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeVibrationResult {
+    pub sent: bool,
+    pub command_latency_ms: f64,
+    pub strong: f64,
+    pub weak: f64,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +116,8 @@ pub struct NativeControllerState {
     pub id: String,
     pub connected: bool,
     pub timestamp_ms: u64,
+    pub native_timestamp_us: u64,
+    pub packet_number: Option<u32>,
     pub source_kind: String,
     pub buttons: Vec<NativeButtonState>,
     pub axes: Vec<f64>,
@@ -74,6 +132,7 @@ pub struct NativeControllerState {
 pub struct NativeScanResult {
     pub devices: Vec<NativeControllerDevice>,
     pub scanned_at_ms: u64,
+    pub connectivity: NativeConnectivityStats,
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +303,8 @@ pub fn normalize_xinput_state(
     thumb_rx: i16,
     thumb_ry: i16,
     timestamp_ms: u64,
+    native_timestamp_us: u64,
+    packet_number: Option<u32>,
 ) -> NativeControllerState {
     // XINPUT_GAMEPAD button bitmasks:
     // DPAD_UP=0x0001, DPAD_DOWN=0x0002, DPAD_LEFT=0x0004, DPAD_RIGHT=0x0008,
@@ -307,6 +368,8 @@ pub fn normalize_xinput_state(
         id: id.to_owned(),
         connected: true,
         timestamp_ms,
+        native_timestamp_us,
+        packet_number,
         source_kind: "xinput".to_owned(),
         buttons,
         axes: vec![lx, ly, rx, ry],
@@ -436,8 +499,11 @@ mod win_native {
         CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::UI::Input::XboxController::{
-        XInputGetCapabilities, XInputGetState, XInputSetState, XINPUT_CAPABILITIES,
-        XINPUT_FLAG_GAMEPAD, XINPUT_STATE, XINPUT_VIBRATION,
+        XInputGetBatteryInformation, XInputGetCapabilities, XInputGetState, XInputSetState,
+        BATTERY_DEVTYPE_GAMEPAD, BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW,
+        BATTERY_LEVEL_MEDIUM, BATTERY_TYPE_ALKALINE, BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_NIMH,
+        BATTERY_TYPE_WIRED, XINPUT_BATTERY_INFORMATION, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD,
+        XINPUT_STATE, XINPUT_VIBRATION,
     };
 
     const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
@@ -610,6 +676,7 @@ mod win_native {
         pub manufacturer: Option<String>,
         pub product: Option<String>,
         pub serial_number: Option<String>,
+        pub firmware_version: Option<String>,
         pub usage_page: u16,
         pub usage: u16,
         pub input_report_len: usize,
@@ -834,6 +901,12 @@ mod win_native {
             let axis_count = usize::from(caps.NumberInputValueCaps);
             let is_xinput_shadow = instance_id.to_ascii_uppercase().contains("&IG_");
 
+            let firmware_version = if attrs.VersionNumber != 0 {
+                Some(format!("0x{:04X}", attrs.VersionNumber))
+            } else {
+                None
+            };
+
             results.push(HidEnumeratedDevice {
                 path,
                 instance_id,
@@ -842,6 +915,7 @@ mod win_native {
                 manufacturer,
                 product,
                 serial_number,
+                firmware_version,
                 usage_page: caps.UsagePage,
                 usage: caps.Usage,
                 input_report_len: usize::from(caps.InputReportByteLength),
@@ -852,6 +926,50 @@ mod win_native {
         }
 
         results
+    }
+
+    fn probe_xinput_battery(slot: u32) -> NativeBatteryInfo {
+        let mut info = XINPUT_BATTERY_INFORMATION::default();
+        let rc = unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut info) };
+        if rc != 0 {
+            return NativeBatteryInfo::unavailable(
+                "Batería no disponible mediante este protocolo (XInput no devolvió lectura).",
+            );
+        }
+        if info.BatteryType == BATTERY_TYPE_WIRED {
+            return NativeBatteryInfo {
+                available: false,
+                level_label: None,
+                power_source: "wired".to_owned(),
+                note: "Alimentación por USB; batería no disponible mediante este protocolo."
+                    .to_owned(),
+            };
+        }
+        if info.BatteryType == BATTERY_TYPE_ALKALINE || info.BatteryType == BATTERY_TYPE_NIMH {
+            let label = if info.BatteryLevel == BATTERY_LEVEL_FULL {
+                "Llena (nivel XInput)"
+            } else if info.BatteryLevel == BATTERY_LEVEL_MEDIUM {
+                "Media (nivel XInput)"
+            } else if info.BatteryLevel == BATTERY_LEVEL_LOW {
+                "Baja (nivel XInput)"
+            } else if info.BatteryLevel == BATTERY_LEVEL_EMPTY {
+                "Vacía (nivel XInput)"
+            } else {
+                "Desconocida"
+            };
+            return NativeBatteryInfo {
+                available: true,
+                level_label: Some(label.to_owned()),
+                power_source: "wireless".to_owned(),
+                note: "XInput expone 4 niveles discretos sin porcentaje exacto.".to_owned(),
+            };
+        }
+        if info.BatteryType == BATTERY_TYPE_DISCONNECTED {
+            return NativeBatteryInfo::unavailable(
+                "Batería no disponible mediante este protocolo (sin reporte de batería).",
+            );
+        }
+        NativeBatteryInfo::unavailable("Batería no disponible mediante este protocolo.")
     }
 
     pub fn scan_all_controllers() -> Vec<NativeControllerDevice> {
@@ -906,6 +1024,7 @@ mod win_native {
                     .clone()
                     .unwrap_or_else(|| reg.model_name.to_owned()),
                 serial_number: hid.serial_number.clone(),
+                firmware_version: hid.firmware_version.clone(),
                 vendor_id: Some(hid.vendor_id.clone()),
                 product_id: Some(hid.product_id.clone()),
                 instance_id: hid.instance_id.clone(),
@@ -925,6 +1044,10 @@ mod win_native {
                 },
                 xinput_slot: None,
                 supports_rumble: false,
+                supports_independent_motors: false,
+                battery: NativeBatteryInfo::unavailable(
+                    "Batería no disponible mediante este protocolo HID genérico.",
+                ),
                 button_count: hid.button_count,
                 axis_count: hid.axis_count,
             });
@@ -954,7 +1077,8 @@ mod win_native {
                         } else {
                             ps3_node.desc.clone()
                         },
-                        serial_number: None,
+                        serial_number: shadow.and_then(|s| s.serial_number.clone()),
+                        firmware_version: shadow.and_then(|s| s.firmware_version.clone()),
                         vendor_id: Some("054C".to_owned()),
                         product_id: Some("0268".to_owned()),
                         instance_id: ps3_node.instance_id.clone(),
@@ -974,6 +1098,8 @@ mod win_native {
                         read_error: None,
                         xinput_slot: Some(*slot),
                         supports_rumble: true,
+                        supports_independent_motors: true,
+                        battery: probe_xinput_battery(*slot),
                         button_count: 17,
                         axis_count: 4,
                     });
@@ -1000,6 +1126,7 @@ mod win_native {
                     .and_then(|s| s.product.clone())
                     .unwrap_or_else(|| format!("XInput Controller #{slot}")),
                 serial_number: shadow.and_then(|s| s.serial_number.clone()),
+                firmware_version: shadow.and_then(|s| s.firmware_version.clone()),
                 vendor_id: vid,
                 product_id: pid,
                 instance_id: shadow
@@ -1016,6 +1143,8 @@ mod win_native {
                 read_error: None,
                 xinput_slot: Some(*slot),
                 supports_rumble: true,
+                supports_independent_motors: true,
+                battery: probe_xinput_battery(*slot),
                 button_count: 17,
                 axis_count: 4,
             });
@@ -1040,6 +1169,7 @@ mod win_native {
                         ps3_node.desc.clone()
                     },
                     serial_number: None,
+                    firmware_version: None,
                     vendor_id: Some("054C".to_owned()),
                     product_id: Some("0268".to_owned()),
                     instance_id: ps3_node.instance_id.clone(),
@@ -1055,6 +1185,10 @@ mod win_native {
                     ),
                     xinput_slot: None,
                     supports_rumble: false,
+                    supports_independent_motors: false,
+                    battery: NativeBatteryInfo::unavailable(
+                        "Batería no disponible mediante este protocolo.",
+                    ),
                     button_count: 17,
                     axis_count: 4,
                 });
@@ -1068,6 +1202,7 @@ mod win_native {
         device_id: &str,
         path: &str,
         timestamp_ms: u64,
+        native_timestamp_us: u64,
     ) -> Option<NativeControllerState> {
         let wide_path = to_wide_null(path);
         let handle = match unsafe {
@@ -1248,6 +1383,8 @@ mod win_native {
             id: device_id.to_owned(),
             connected: true,
             timestamp_ms,
+            native_timestamp_us,
+            packet_number: None,
             source_kind: "hid".to_owned(),
             buttons,
             axes: vec![lx, ly, rx, ry],
@@ -1265,6 +1402,7 @@ mod win_native {
         device_id: &str,
         slot: u32,
         timestamp_ms: u64,
+        native_timestamp_us: u64,
     ) -> Option<NativeControllerState> {
         let mut state = XINPUT_STATE::default();
         if unsafe { XInputGetState(slot, &mut state) } != 0 {
@@ -1280,6 +1418,8 @@ mod win_native {
             state.Gamepad.sThumbRX,
             state.Gamepad.sThumbRY,
             timestamp_ms,
+            native_timestamp_us,
+            Some(state.dwPacketNumber),
         ))
     }
 
@@ -1305,6 +1445,7 @@ pub struct ControllerService {
 struct ControllerServiceInner {
     streaming: AtomicBool,
     devices: Mutex<Vec<NativeControllerDevice>>,
+    connectivity: Mutex<NativeConnectivityStats>,
 }
 
 impl ControllerService {
@@ -1313,7 +1454,37 @@ impl ControllerService {
             inner: Arc::new(ControllerServiceInner {
                 streaming: AtomicBool::new(false),
                 devices: Mutex::new(Vec::new()),
+                connectivity: Mutex::new(NativeConnectivityStats::default()),
             }),
+        }
+    }
+
+    fn record_event(&self, kind: &str, device_id: &str, detail: String) {
+        if let Ok(mut conn) = self.inner.connectivity.lock() {
+            match kind {
+                "disconnect" => conn.disconnect_count += 1,
+                "reconnect" => conn.reconnect_count += 1,
+                "hid_error" => {
+                    conn.hid_errors += 1;
+                    conn.read_errors += 1;
+                }
+                "xinput_error" => {
+                    conn.xinput_errors += 1;
+                    conn.read_errors += 1;
+                }
+                "protocol_change" => conn.protocol_changes += 1,
+                _ => {}
+            }
+            conn.events.push(NativeConnectivityEvent {
+                timestamp_ms: now_epoch_ms(),
+                kind: kind.to_owned(),
+                device_id: device_id.to_owned(),
+                detail,
+            });
+            if conn.events.len() > 30 {
+                let excess = conn.events.len() - 30;
+                conn.events.drain(0..excess);
+            }
         }
     }
 
@@ -1324,12 +1495,49 @@ impl ControllerService {
         let devices = Vec::new();
 
         if let Ok(mut guard) = self.inner.devices.lock() {
+            for prev in guard.iter() {
+                if !devices.iter().any(|d| d.instance_id == prev.instance_id) {
+                    self.record_event(
+                        "disconnect",
+                        &prev.id,
+                        format!("{} desconectado ({})", prev.model_name, prev.instance_id),
+                    );
+                }
+            }
+            for curr in &devices {
+                if let Some(prev) = guard.iter().find(|d| d.instance_id == curr.instance_id) {
+                    if prev.protocol != curr.protocol {
+                        self.record_event(
+                            "protocol_change",
+                            &curr.id,
+                            format!(
+                                "{} cambió de {} a {}",
+                                curr.model_name, prev.protocol, curr.protocol
+                            ),
+                        );
+                    }
+                } else if !guard.is_empty() {
+                    self.record_event(
+                        "reconnect",
+                        &curr.id,
+                        format!("{} detectado en {}", curr.model_name, curr.protocol),
+                    );
+                }
+            }
             *guard = devices.clone();
         }
+
+        let connectivity = self
+            .inner
+            .connectivity
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
 
         NativeScanResult {
             devices,
             scanned_at_ms: now_epoch_ms(),
+            connectivity,
         }
     }
 
@@ -1343,15 +1551,15 @@ impl ControllerService {
             return;
         }
 
-        // Initial scan immediately
         let initial = self.scan();
         let _ = app.emit("evo://controllers-updated", &initial);
 
         let service = self.clone();
         thread::spawn(move || {
+            let stream_start = Instant::now();
             let mut last_rescan = Instant::now();
             while service.inner.streaming.load(Ordering::SeqCst) {
-                if last_rescan.elapsed() >= Duration::from_millis(1200) {
+                if last_rescan.elapsed() >= Duration::from_millis(1000) {
                     let scan = service.scan();
                     let _ = app.emit("evo://controllers-updated", &scan);
                     last_rescan = Instant::now();
@@ -1366,6 +1574,7 @@ impl ControllerService {
                         .map(|g| g.clone())
                         .unwrap_or_default();
                     let ts = now_epoch_ms();
+                    let native_us = stream_start.elapsed().as_micros() as u64;
                     let mut states = Vec::new();
 
                     for dev in &snapshot_devices {
@@ -1373,14 +1582,28 @@ impl ControllerService {
                             continue;
                         }
                         if let Some(slot) = dev.xinput_slot {
-                            if let Some(state) = win_native::poll_xinput_slot(&dev.id, slot, ts) {
+                            if let Some(state) =
+                                win_native::poll_xinput_slot(&dev.id, slot, ts, native_us)
+                            {
                                 states.push(state);
+                            } else {
+                                service.record_event(
+                                    "xinput_error",
+                                    &dev.id,
+                                    format!("XInputGetState falló en slot {slot}"),
+                                );
                             }
                         } else if let Some(path) = dev.device_path.as_deref() {
                             if let Some(state) =
-                                win_native::read_hid_input_snapshot(&dev.id, path, ts)
+                                win_native::read_hid_input_snapshot(&dev.id, path, ts, native_us)
                             {
                                 states.push(state);
+                            } else {
+                                service.record_event(
+                                    "hid_error",
+                                    &dev.id,
+                                    format!("No se pudo leer reporte HID de {}", dev.model_name),
+                                );
                             }
                         }
                     }
@@ -1403,7 +1626,7 @@ impl ControllerService {
         strong: f64,
         weak: f64,
         duration_ms: u64,
-    ) -> Result<(), String> {
+    ) -> Result<NativeVibrationResult, String> {
         #[cfg(windows)]
         {
             let slot = self
@@ -1420,13 +1643,23 @@ impl ControllerService {
                     "Este dispositivo no expone un canal de vibración XInput nativo.".to_owned()
                 })?;
 
+            let start = Instant::now();
             win_native::set_xinput_vibration(slot, strong, weak)?;
+            let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
             let clamped_ms = duration_ms.clamp(50, 1500);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(clamped_ms));
                 let _ = win_native::set_xinput_vibration(slot, 0.0, 0.0);
             });
-            Ok(())
+            Ok(NativeVibrationResult {
+                sent: true,
+                command_latency_ms: (latency_ms * 1000.0).round() / 1000.0,
+                strong,
+                weak,
+                duration_ms: clamped_ms,
+                error: None,
+                note: "Comando XInputSetState aceptado por Windows. El giro físico del motor requiere verificación manual.".to_owned(),
+            })
         }
         #[cfg(not(windows))]
         {
@@ -1481,6 +1714,8 @@ mod tests {
             0,
             0,
             12345,
+            12345000,
+            Some(1),
         );
         assert!(state.buttons[0].pressed);
         assert!(state.dpad.up);
@@ -1515,10 +1750,10 @@ mod tests {
         #[cfg(windows)]
         for dev in &scan.devices {
             if let Some(slot) = dev.xinput_slot {
-                let state = win_native::poll_xinput_slot(&dev.id, slot, 0);
+                let state = win_native::poll_xinput_slot(&dev.id, slot, 0, 0);
                 println!("XINPUT SLOT {} STATE: {:#?}", slot, state);
             } else if let Some(path) = dev.device_path.as_deref() {
-                let state = win_native::read_hid_input_snapshot(&dev.id, path, 0);
+                let state = win_native::read_hid_input_snapshot(&dev.id, path, 0, 0);
                 println!("HID {} STATE: {:#?}", dev.id, state);
             }
         }

@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import {
   buildDiagnosticReport,
+  compareDiagnosticReports,
+  computeConditionScore,
   CONTROLLER_COMPATIBILITY_MATRIX,
+  correlateFaults,
   evaluateButtonDiagnostics,
+  evaluatePollingStability,
   evaluateStickDrift,
   evaluateStickTravel,
   evaluateTriggerChannel,
   extractHardwareIds,
   formatControllerReportMarkdown,
   identifyControllerProfile,
+  loadControllerReportHistory,
   loadSavedControllerReports,
   matchNativeWindowsController,
   saveControllerReport,
+  applySoftwareCalibration,
 } from '../src/services/controllerLab.ts';
 import type { NativeWindowsControllerDevice } from '../src/types/platform.ts';
 import type { StorageLike } from '../src/services/storage.ts';
@@ -164,8 +170,16 @@ test('matchNativeWindowsController enriches protocol from Windows PnP metadata',
       readError: null,
       xinputSlot: 0,
       supportsRumble: true,
+      supportsIndependentMotors: true,
+      battery: {
+        available: false,
+        levelLabel: null,
+        powerSource: 'wired',
+        note: 'USB wired',
+      },
       buttonCount: 17,
       axisCount: 4,
+      firmwareVersion: null,
     },
   ];
   const matched = matchNativeWindowsController(
@@ -264,15 +278,28 @@ test('buildDiagnosticReport, Markdown export, and report storage round-trip clea
     rightTrigger: evaluateTriggerChannel([0, 0.4, 1]),
     buttons: evaluateButtonDiagnostics({
       restingValues: Array(18).fill(0),
-      pressedHistory: new Set([0, 1, 2, 3]),
+      pressedHistory: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
       chatterCounts: {},
       totalCount: 18,
     }),
-    vibration: { supported: true, tested: true, passed: true, note: 'OK' },
+    polling: evaluatePollingStability({
+      intervalsMs: [8, 8.1, 7.9, 8.2, 8.0, 8.1, 8.0, 8.0, 7.9, 8.1],
+    }),
+    vibration: {
+      supported: true,
+      independentMotors: false,
+      tested: true,
+      passed: true,
+      commandLatencyMs: 1.2,
+      leftMotorTested: true,
+      rightMotorTested: true,
+      note: 'OK',
+    },
     language: 'es',
   });
 
   assert.equal(report.overallStatus, 'healthy');
+  assert.ok(report.condition.score >= 90);
   const md = formatControllerReportMarkdown(report, 'es');
   assert.ok(md.includes('PlayStation 5 DualSense'));
   assert.ok(md.includes('HEALTHY'));
@@ -281,6 +308,157 @@ test('buildDiagnosticReport, Markdown export, and report storage round-trip clea
   saveControllerReport(report, mem);
   const loaded = loadSavedControllerReports(mem);
   assert.equal(loaded[report.controllerId]?.profile.modelId, 'ps5');
+  const history = loadControllerReportHistory(report.controllerId, mem);
+  assert.equal(history.length, 1);
+});
+
+test('applySoftwareCalibration zeroes deadzone and removes center offset', () => {
+  const zeroed = applySoftwareCalibration(0.06, -0.04, {
+    centerX: 0.05,
+    centerY: -0.03,
+    deadzonePct: 8,
+    outerScale: 1,
+  });
+  assert.deepEqual(zeroed, { x: 0, y: 0 });
+
+  const pushed = applySoftwareCalibration(0.95, 0, {
+    centerX: 0.05,
+    centerY: 0,
+    deadzonePct: 10,
+    outerScale: 1,
+  });
+  assert.ok(pushed.x > 0.85);
+});
+
+test('evaluatePollingStability computes percentiles, jitter, and pauses accurately', () => {
+  const polling = evaluatePollingStability({
+    intervalsMs: [8, 8, 8, 8, 8, 8, 8, 8, 16, 45],
+    uiDeliveryDelaysMs: [1.5, 2.0],
+    droppedPackets: 1,
+    spikeTimestampsMs: [1000],
+  });
+  assert.equal(polling.sampleCount, 10);
+  assert.equal(polling.medianIntervalMs, 8);
+  assert.equal(polling.pauseCount, 1);
+  assert.equal(polling.droppedPackets, 1);
+  assert.ok(polling.p95IntervalMs >= 16);
+  assert.ok(polling.jitterMs > 0);
+});
+
+test('correlateFaults and computeConditionScore flag confirmed drift and stuck buttons', () => {
+  const profile = identifyControllerProfile({
+    id: 'PLAYSTATION(R)3 Controller (Vendor: 054c Product: 0268)',
+    mapping: 'standard',
+    buttonsCount: 17,
+    axesCount: 4,
+    hasVibrationActuator: true,
+  });
+  const driftSamples = Array.from({ length: 40 }, () => ({ x: 0.16, y: -0.05 }));
+  const leftDrift = evaluateStickDrift(driftSamples);
+  const buttons = evaluateButtonDiagnostics({
+    restingValues: [1, 0, 0, 0],
+    pressedHistory: new Set([0, 1]),
+    chatterCounts: { 2: 3 },
+    totalCount: 4,
+  });
+
+  const findings = correlateFaults({
+    leftStickDrift: leftDrift,
+    rightStickDrift: null,
+    leftStickTravel: null,
+    rightStickTravel: null,
+    leftTrigger: null,
+    rightTrigger: null,
+    buttons,
+    polling: null,
+    connectivity: {
+      disconnectCount: 3,
+      reconnectCount: 3,
+      readErrors: 2,
+      hidErrors: 0,
+      xinputErrors: 2,
+      protocolChanges: 0,
+      events: [],
+    },
+    language: 'es',
+  });
+
+  assert.ok(findings.some((f) => f.id === 'left_stick-drift' && f.classification === 'confirmed_fault'));
+  assert.ok(findings.some((f) => f.id === 'buttons-stuck' && f.classification === 'confirmed_fault'));
+  assert.ok(findings.some((f) => f.id === 'connectivity-disconnects'));
+
+  const score = computeConditionScore({
+    profile,
+    leftStickDrift: leftDrift,
+    rightStickDrift: null,
+    leftStickTravel: null,
+    rightStickTravel: null,
+    leftTrigger: null,
+    rightTrigger: null,
+    buttons,
+    polling: null,
+    vibration: {
+      supported: true,
+      independentMotors: true,
+      tested: false,
+      passed: null,
+      commandLatencyMs: null,
+      leftMotorTested: false,
+      rightMotorTested: false,
+      note: '',
+    },
+    battery: null,
+    connectivity: null,
+  });
+  assert.ok(score.score <= 60);
+  assert.equal(score.componentStatuses.leftStick, 'fault');
+  assert.equal(score.componentStatuses.buttons, 'fault');
+  assert.equal(score.componentStatuses.battery, 'unavailable');
+
+  const prev = buildDiagnosticReport({
+    controllerId: 'ps3',
+    profile,
+    sampleRateHz: 120,
+    leftStickDrift: leftDrift,
+    rightStickDrift: null,
+    leftStickTravel: null,
+    rightStickTravel: null,
+    leftTrigger: null,
+    rightTrigger: null,
+    buttons,
+    vibration: {
+      supported: true,
+      independentMotors: true,
+      tested: true,
+      passed: true,
+      commandLatencyMs: 1,
+      leftMotorTested: true,
+      rightMotorTested: true,
+      note: 'OK',
+    },
+    language: 'es',
+  });
+  const fixed = buildDiagnosticReport({
+    controllerId: 'ps3',
+    profile,
+    sampleRateHz: 120,
+    leftStickDrift: evaluateStickDrift([{ x: 0.01, y: 0.01 }]),
+    rightStickDrift: null,
+    leftStickTravel: null,
+    rightStickTravel: null,
+    leftTrigger: null,
+    rightTrigger: null,
+    buttons: evaluateButtonDiagnostics({
+      restingValues: [0, 0, 0, 0],
+      pressedHistory: new Set([0, 1, 2, 3]),
+      chatterCounts: {},
+      totalCount: 4,
+    }),
+    vibration: prev.vibration,
+    language: 'es',
+  });
+  const cmp = compareDiagnosticReports(prev, fixed, 'es');
+  assert.ok(cmp.scoreDelta > 0);
 });
 
 console.log(`\nController Lab tests: ${passed} passed.`);

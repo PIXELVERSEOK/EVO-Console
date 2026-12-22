@@ -13,8 +13,11 @@ import {
   GameSourceProvider,
   HardwareDetectionResult,
   GameEngineSession,
+  NativeBatteryInfo,
+  NativeConnectivityStats,
   NativeControllerScanResult,
   NativeGameEngineCatalog,
+  NativeVibrationResult,
   NativeWindowsControllerDevice,
   NativeWindowsSystemInfo,
   MetadataProviderStatus,
@@ -968,6 +971,26 @@ export class WindowsPlatformAdapter implements EvoPlatform {
       if (!isRecord(item) || !isNonEmptyString(item.id) || !isNonEmptyString(item.modelId)) {
         continue;
       }
+      const rawBattery = isRecord(item.battery) ? item.battery : null;
+      const battery: NativeBatteryInfo = rawBattery
+        ? {
+            available: Boolean(rawBattery.available),
+            levelLabel: isNonEmptyString(rawBattery.levelLabel) ? rawBattery.levelLabel : null,
+            powerSource:
+              rawBattery.powerSource === 'wired' || rawBattery.powerSource === 'wireless'
+                ? rawBattery.powerSource
+                : 'unknown',
+            note: isNonEmptyString(rawBattery.note)
+              ? rawBattery.note
+              : 'Batería no disponible mediante este protocolo.',
+          }
+        : {
+            available: false,
+            levelLabel: null,
+            powerSource: 'unknown',
+            note: 'Batería no disponible mediante este protocolo.',
+          };
+
       parsed.push({
         id: item.id,
         modelId: item.modelId,
@@ -976,6 +999,7 @@ export class WindowsPlatformAdapter implements EvoPlatform {
         manufacturer: isNonEmptyString(item.manufacturer) ? item.manufacturer : 'Genérico',
         product: isNonEmptyString(item.product) ? item.product : 'Controller',
         serialNumber: isNonEmptyString(item.serialNumber) ? item.serialNumber : null,
+        firmwareVersion: isNonEmptyString(item.firmwareVersion) ? item.firmwareVersion : null,
         vendorId: isNonEmptyString(item.vendorId) ? item.vendorId : null,
         productId: isNonEmptyString(item.productId) ? item.productId : null,
         instanceId: isNonEmptyString(item.instanceId) ? item.instanceId : item.id,
@@ -990,13 +1014,28 @@ export class WindowsPlatformAdapter implements EvoPlatform {
         readError: isNonEmptyString(item.readError) ? item.readError : null,
         xinputSlot: typeof item.xinputSlot === 'number' ? item.xinputSlot : null,
         supportsRumble: Boolean(item.supportsRumble),
+        supportsIndependentMotors: Boolean(item.supportsIndependentMotors),
+        battery,
         buttonCount: typeof item.buttonCount === 'number' ? item.buttonCount : 0,
         axisCount: typeof item.axisCount === 'number' ? item.axisCount : 0,
       });
     }
+    const rawConn = isRecord(raw.connectivity) ? raw.connectivity : null;
+    const connectivity: NativeConnectivityStats = {
+      disconnectCount: typeof rawConn?.disconnectCount === 'number' ? rawConn.disconnectCount : 0,
+      reconnectCount: typeof rawConn?.reconnectCount === 'number' ? rawConn.reconnectCount : 0,
+      readErrors: typeof rawConn?.readErrors === 'number' ? rawConn.readErrors : 0,
+      hidErrors: typeof rawConn?.hidErrors === 'number' ? rawConn.hidErrors : 0,
+      xinputErrors: typeof rawConn?.xinputErrors === 'number' ? rawConn.xinputErrors : 0,
+      protocolChanges: typeof rawConn?.protocolChanges === 'number' ? rawConn.protocolChanges : 0,
+      events: Array.isArray(rawConn?.events)
+        ? (rawConn.events as NativeConnectivityStats['events'])
+        : [],
+    };
     return {
       devices: parsed,
       scannedAtMs: typeof raw.scannedAtMs === 'number' ? raw.scannedAtMs : Date.now(),
+      connectivity,
     };
   }
 
@@ -1013,12 +1052,24 @@ export class WindowsPlatformAdapter implements EvoPlatform {
     strong: number,
     weak: number,
     durationMs: number
-  ): Promise<void> {
-    await this.invokeImpl('controller_lab_vibrate', {
+  ): Promise<NativeVibrationResult> {
+    const raw = await this.invokeImpl('controller_lab_vibrate', {
       deviceId,
       strong,
       weak,
       durationMs,
     });
+    if (!isRecord(raw)) {
+      throw new Error('Respuesta inválida del canal de vibración.');
+    }
+    return {
+      sent: Boolean(raw.sent),
+      commandLatencyMs: typeof raw.commandLatencyMs === 'number' ? raw.commandLatencyMs : 0,
+      strong: typeof raw.strong === 'number' ? raw.strong : strong,
+      weak: typeof raw.weak === 'number' ? raw.weak : weak,
+      durationMs: typeof raw.durationMs === 'number' ? raw.durationMs : durationMs,
+      error: isNonEmptyString(raw.error) ? raw.error : null,
+      note: isNonEmptyString(raw.note) ? raw.note : 'Comando enviado.',
+    };
   }
 }

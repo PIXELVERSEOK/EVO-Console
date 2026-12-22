@@ -6,7 +6,9 @@ use tauri::{Manager, State};
 
 mod controller_engine;
 mod game_engine;
-use controller_engine::{ControllerService, NativeControllerDevice, NativeScanResult};
+use controller_engine::{
+    ControllerService, NativeControllerDevice, NativeScanResult, NativeVibrationResult,
+};
 use game_engine::{
     EngineAvailability, EngineCatalog, EngineSession, GameEngine, MetadataCacheEntry,
     MetadataCredentials, MetadataProviderStatus,
@@ -106,7 +108,7 @@ fn controller_lab_vibrate(
     weak: f64,
     duration_ms: u64,
     service: State<'_, ControllerService>,
-) -> Result<(), String> {
+) -> Result<NativeVibrationResult, String> {
     service.vibrate(&device_id, strong, weak, duration_ms)
 }
 
