@@ -56,11 +56,13 @@ import {
   InputProtocol,
   loadControllerReportHistory,
   loadSavedControllerReports,
+  mergeControllerSources,
   saveControllerReport,
   StickCalibrationProfile,
   StickDriftResult,
   StickSample,
   StickTravelResult,
+  UnifiedControllerInput,
   VibrationDiagnosticResult,
 } from '../services/controllerLab';
 import { Language } from '../types/evo';
@@ -82,21 +84,7 @@ interface ControllerLabViewProps {
 
 type LabTabId = 'overview' | 'studio' | 'innovation' | 'sticks' | 'telemetry' | 'suite' | 'reports';
 
-interface UnifiedGamepadSnapshot {
-  key: string;
-  source: 'native' | 'browser';
-  browserIndex: number | null;
-  id: string;
-  mapping: string;
-  connected: boolean;
-  timestamp: number;
-  nativeTimestampUs?: number;
-  packetNumber?: number | null;
-  buttons: Array<{ pressed: boolean; value: number }>;
-  axes: number[];
-  hasVibration: boolean;
-  nativeDevice?: NativeWindowsControllerDevice;
-}
+type UnifiedGamepadSnapshot = UnifiedControllerInput;
 
 function readRawGamepads(): Gamepad[] {
   if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
@@ -108,11 +96,11 @@ function readRawGamepads(): Gamepad[] {
 function buttonLabel(index: number, family: string, modelId: string, language: Language): string {
   const es = language === 'es';
   if (family === 'playstation') {
-    const selectLabel = modelId === 'ps3' ? 'SELECT' : 'Share';
+    const selectLabel = modelId === 'ps3' ? 'SELECT' : modelId === 'ps5' ? 'Create' : 'Share';
     const startLabel = modelId === 'ps3' ? 'START' : 'Options';
     const ps = es
-      ? ['Cruz ✕', 'Círculo ○', 'Cuadrado □', 'Triángulo △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS']
-      : ['Cross ✕', 'Circle ○', 'Square □', 'Triangle △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS'];
+      ? ['Cruz ✕', 'Círculo ○', 'Cuadrado □', 'Triángulo △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS', 'Touchpad', 'Mute']
+      : ['Cross ✕', 'Circle ○', 'Square □', 'Triangle △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS', 'Touchpad', 'Mute'];
     return ps[index] ?? `B${index}`;
   }
   if (family === 'nintendo') {
@@ -431,39 +419,11 @@ export function ControllerLabView({
     };
   }, [runningInTauri]);
 
-  // Merge native devices + browser gamepads WITHOUT duplicating physical devices
-  const unifiedControllers = useMemo<UnifiedGamepadSnapshot[]>(() => {
-    const readableNative: UnifiedGamepadSnapshot[] = nativeDevices
-      .filter((dev) => dev.readable)
-      .map((dev) => {
-        const st = nativeStates[dev.id];
-        return {
-          key: `native-${dev.id}`,
-          source: 'native',
-          browserIndex: null,
-          id: `${dev.modelName} (${dev.vendorId ?? 'HID'}:${dev.productId ?? '0000'})`,
-          mapping: 'standard',
-          connected: st ? st.connected : true,
-          timestamp: st ? st.timestampMs : 0,
-          nativeTimestampUs: st?.nativeTimestampUs,
-          packetNumber: st?.packetNumber ?? null,
-          buttons: st
-            ? st.buttons
-            : Array.from({ length: Math.max(17, dev.buttonCount) }, () => ({
-                pressed: false,
-                value: 0,
-              })),
-          axes: st ? st.axes : [0, 0, 0, 0],
-          hasVibration: dev.supportsRumble,
-          nativeDevice: dev,
-        };
-      });
-
-    if (readableNative.length > 0) {
-      return readableNative;
-    }
-    return browserSnapshots;
-  }, [nativeDevices, nativeStates, browserSnapshots]);
+  // Merge native devices + browser gamepads WITHOUT duplicating physical devices or hiding other sources
+  const unifiedControllers = useMemo<UnifiedGamepadSnapshot[]>(
+    () => mergeControllerSources(nativeDevices, nativeStates, browserSnapshots),
+    [nativeDevices, nativeStates, browserSnapshots]
+  );
 
   const degradedNativeDevices = useMemo(
     () => nativeDevices.filter((d) => !d.readable),

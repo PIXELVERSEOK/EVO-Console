@@ -16,6 +16,7 @@ import {
   loadControllerReportHistory,
   loadSavedControllerReports,
   matchNativeWindowsController,
+  mergeControllerSources,
   saveControllerReport,
   applySoftwareCalibration,
 } from '../src/services/controllerLab.ts';
@@ -487,6 +488,79 @@ test('InputFocusMode enforces exclusive capture in Controller Lab and priority f
   assert.equal(isExclusiveControllerMode('CALIBRATION'), true);
   assert.equal(isExclusiveControllerMode('DEFAULT_NAVIGATION'), false);
   assert.equal(isExclusiveControllerMode('MODAL'), false);
+});
+
+test('mergeControllerSources fuses Native HID + Gamepad API without hiding secondary controllers', () => {
+  const dualSenseNative: NativeWindowsControllerDevice = {
+    id: 'hid-054C-0CE6-0',
+    modelId: 'ps5',
+    modelName: 'Sony PlayStation 5 DualSense',
+    family: 'playstation',
+    manufacturer: 'Sony Interactive Entertainment',
+    product: 'DualSense Wireless Controller',
+    serialNumber: null,
+    firmwareVersion: '0x0100',
+    vendorId: '054C',
+    productId: '0CE6',
+    instanceId: 'HID\\VID_054C&PID_0CE6&MI_03\\7&1CD61B2E&0&0000',
+    devicePath: '\\\\?\\hid#vid_054c&pid_0ce6&mi_03',
+    hidInterfaces: ['HID UsagePage=0x01 Usage=0x05 (64B)'],
+    protocol: 'HID',
+    driverHint: null,
+    status: 'OK',
+    readable: true,
+    readError: null,
+    xinputSlot: null,
+    supportsRumble: false,
+    supportsIndependentMotors: false,
+    battery: { available: false, levelLabel: null, powerSource: 'unknown', note: 'N/D' },
+    buttonCount: 16,
+    axisCount: 9,
+  };
+
+  const browserDualSense = {
+    key: 'browser-0',
+    source: 'browser' as const,
+    browserIndex: 0,
+    id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+    mapping: 'standard',
+    connected: true,
+    timestamp: 100,
+    buttons: [{ pressed: true, value: 1 }],
+    axes: [0.5, 0, 0, 0],
+    hasVibration: true,
+  };
+
+  const browserXbox = {
+    key: 'browser-1',
+    source: 'browser' as const,
+    browserIndex: 1,
+    id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b12)',
+    mapping: 'standard',
+    connected: true,
+    timestamp: 101,
+    buttons: [{ pressed: false, value: 0 }],
+    axes: [0, 0, 0, 0],
+    hasVibration: true,
+  };
+
+  // Case 1: DualSense deduplicated (using browser live fallback before native packet arrives),
+  // AND secondary Xbox controller from Gamepad API is preserved!
+  const merged = mergeControllerSources([dualSenseNative], {}, [browserDualSense, browserXbox]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].nativeDevice?.modelId, 'ps5');
+  assert.equal(merged[0].axes[0], 0.5);
+  assert.equal(merged[1].key, 'browser-1');
+
+  // Case 2: Unknown Sony PID does not misclassify as PS4
+  const unknownSony = identifyControllerProfile({
+    id: 'Sony Interactive Entertainment Device (Vendor: 054c Product: 9999)',
+    mapping: 'standard',
+    buttonsCount: 16,
+    axesCount: 4,
+    hasVibrationActuator: false,
+  });
+  assert.equal(unknownSony.modelId, 'generic-usb');
 });
 
 console.log(`\nController Lab tests: ${passed} passed.`);

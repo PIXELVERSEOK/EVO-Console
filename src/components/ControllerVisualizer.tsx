@@ -351,10 +351,10 @@ export function ControllerVisualizer({
                 width="92"
                 height="44"
                 rx="8"
-                fill="#0A0D12"
-                stroke="#087EFF"
-                strokeOpacity="0.65"
-                strokeWidth="1.5"
+                fill={isPressed(17) ? 'rgba(245, 212, 0, 0.22)' : '#0A0D12'}
+                stroke={isPressed(17) ? '#F5D400' : '#087EFF'}
+                strokeOpacity={isPressed(17) ? 1 : 0.65}
+                strokeWidth={isPressed(17) ? '2' : '1.5'}
               />
               <line
                 x1="196"
@@ -365,6 +365,16 @@ export function ControllerVisualizer({
                 strokeWidth="2"
                 strokeLinecap="round"
               />
+              {isDualSense && (
+                <rect
+                  x="220"
+                  y="156"
+                  width="20"
+                  height="6"
+                  rx="3"
+                  fill={isPressed(18) ? '#F5D400' : '#252B36'}
+                />
+              )}
             </g>
           )}
 
@@ -387,7 +397,7 @@ export function ControllerVisualizer({
             fontFamily="var(--font-mono)"
             fill="#8E96A6"
           >
-            {isDs3 ? 'SELECT' : isPlayStation ? 'SHARE' : isNintendo ? '-' : 'VIEW'}
+            {isDs3 ? 'SELECT' : isDualSense ? 'CREATE' : isPlayStation ? 'SHARE' : isNintendo ? '-' : 'VIEW'}
           </text>
 
           <circle

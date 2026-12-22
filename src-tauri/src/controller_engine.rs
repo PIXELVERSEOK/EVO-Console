@@ -165,16 +165,22 @@ pub fn lookup_model_by_vid_pid(
             family: "playstation",
             manufacturer: "Sony Interactive Entertainment",
         },
-        (Some("054C"), Some("0CE6" | "0DF2")) => ModelRegistryEntry {
+        (Some("054C"), Some("0CE6")) => ModelRegistryEntry {
             model_id: "ps5",
             model_name: "Sony PlayStation 5 DualSense",
             family: "playstation",
             manufacturer: "Sony Interactive Entertainment",
         },
-        (Some("054C"), _) => ModelRegistryEntry {
-            model_id: "ps4",
-            model_name: "Sony PlayStation Controller",
+        (Some("054C"), Some("0DF2")) => ModelRegistryEntry {
+            model_id: "ps5",
+            model_name: "Sony PlayStation 5 DualSense Edge",
             family: "playstation",
+            manufacturer: "Sony Interactive Entertainment",
+        },
+        (Some("054C"), _) => ModelRegistryEntry {
+            model_id: "generic-usb",
+            model_name: "Sony PlayStation HID Device",
+            family: "generic",
             manufacturer: "Sony Interactive Entertainment",
         },
         (Some("045E"), Some("028E" | "028F" | "0291" | "0719")) => ModelRegistryEntry {
@@ -468,6 +474,83 @@ pub fn normalize_hid_trigger(raw: i32, logical_min: i32, logical_max: i32) -> f6
     (f64::from(raw - logical_min) / span).clamp(0.0, 1.0)
 }
 
+pub fn parse_dualsense_usb_report(
+    device_id: &str,
+    report: &[u8],
+    timestamp_ms: u64,
+    native_timestamp_us: u64,
+) -> Option<NativeControllerState> {
+    if report.len() < 11 || report[0] != 0x01 {
+        return None;
+    }
+
+    let lx = normalize_hid_axis(i32::from(report[1]), 0, 255);
+    let ly = normalize_hid_axis(i32::from(report[2]), 0, 255);
+    let rx = normalize_hid_axis(i32::from(report[3]), 0, 255);
+    let ry = normalize_hid_axis(i32::from(report[4]), 0, 255);
+    let lt = normalize_hid_trigger(i32::from(report[5]), 0, 255);
+    let rt = normalize_hid_trigger(i32::from(report[6]), 0, 255);
+    let seq = u32::from(report[7]);
+
+    let b8 = report[8];
+    let b9 = report[9];
+    let b10 = report[10];
+
+    let dpad = decode_hid_hat_switch(u32::from(b8 & 0x0F), 0, 7);
+
+    let btn = |pressed: bool| NativeButtonState {
+        pressed,
+        value: if pressed { 1.0 } else { 0.0 },
+    };
+
+    // Standard Gamepad 17-button layout + Touchpad Click (17) + Mute (18)
+    let buttons = vec![
+        btn((b8 & 0x20) != 0), // 0: Cross
+        btn((b8 & 0x40) != 0), // 1: Circle
+        btn((b8 & 0x10) != 0), // 2: Square
+        btn((b8 & 0x80) != 0), // 3: Triangle
+        btn((b9 & 0x01) != 0), // 4: L1
+        btn((b9 & 0x02) != 0), // 5: R1
+        NativeButtonState {
+            pressed: (b9 & 0x04) != 0 || report[5] > 20,
+            value: lt,
+        }, // 6: L2
+        NativeButtonState {
+            pressed: (b9 & 0x08) != 0 || report[6] > 20,
+            value: rt,
+        }, // 7: R2
+        btn((b9 & 0x10) != 0), // 8: Create
+        btn((b9 & 0x20) != 0), // 9: Options
+        btn((b9 & 0x40) != 0), // 10: L3
+        btn((b9 & 0x80) != 0), // 11: R3
+        btn(dpad.up),          // 12: DPad Up
+        btn(dpad.down),        // 13: DPad Down
+        btn(dpad.left),        // 14: DPad Left
+        btn(dpad.right),       // 15: DPad Right
+        btn((b10 & 0x01) != 0), // 16: PS
+        btn((b10 & 0x02) != 0), // 17: Touchpad Click
+        btn((b10 & 0x04) != 0), // 18: Mute
+    ];
+
+    Some(NativeControllerState {
+        id: device_id.to_owned(),
+        connected: true,
+        timestamp_ms,
+        native_timestamp_us,
+        packet_number: Some(seq),
+        source_kind: "hid".to_owned(),
+        buttons,
+        axes: vec![lx, ly, rx, ry],
+        triggers: NativeTriggerState {
+            left: lt,
+            right: rt,
+        },
+        dpad,
+        raw_button_count: 19,
+        raw_axis_count: 4,
+    })
+}
+
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -494,10 +577,15 @@ mod win_native {
         HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HIDD_ATTRIBUTES,
         HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
     };
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_IO_PENDING, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::UI::Input::XboxController::{
         XInputGetBatteryInformation, XInputGetCapabilities, XInputGetState, XInputSetState,
         BATTERY_DEVTYPE_GAMEPAD, BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW,
@@ -1198,6 +1286,7 @@ mod win_native {
         devices
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn read_hid_input_snapshot(
         device_id: &str,
         path: &str,
@@ -1212,7 +1301,7 @@ mod win_native {
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                FILE_FLAG_OVERLAPPED,
                 None,
             )
         } {
@@ -1234,16 +1323,85 @@ mod win_native {
             return None;
         }
 
+        let mut attrs = HIDD_ATTRIBUTES {
+            Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        let _ = unsafe { HidD_GetAttributes(handle.0, &mut attrs) };
+
         let mut report = vec![0u8; usize::from(caps.InputReportByteLength)];
-        // HidD_GetInputReport reads the latest input report synchronously without blocking the thread
-        if unsafe {
-            !HidD_GetInputReport(
-                handle.0,
-                report.as_mut_ptr() as *mut c_void,
-                report.len() as u32,
-            )
-        } {
-            return None;
+        let event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+            Ok(ev) => HandleGuard(ev),
+            Err(_) => return None,
+        };
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+
+        let read_res =
+            unsafe { ReadFile(handle.0, Some(&mut report), None, Some(&mut overlapped)) };
+        let mut got_report = read_res.is_ok();
+        if !got_report {
+            let err = unsafe { windows::Win32::Foundation::GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let wait = unsafe { WaitForSingleObject(event.0, 50) };
+                if wait == WAIT_OBJECT_0 {
+                    let mut bytes = 0u32;
+                    if unsafe { GetOverlappedResult(handle.0, &overlapped, &mut bytes, false) }
+                        .is_ok()
+                        && bytes > 0
+                    {
+                        got_report = true;
+                    }
+                } else {
+                    unsafe {
+                        let _ = CancelIoEx(handle.0, Some(&overlapped));
+                    }
+                }
+            }
+        }
+
+        if !got_report {
+            if unsafe {
+                !HidD_GetInputReport(
+                    handle.0,
+                    report.as_mut_ptr() as *mut c_void,
+                    report.len() as u32,
+                )
+            } {
+                return None;
+            }
+        }
+
+        parse_hid_report_buffer(
+            device_id,
+            attrs.VendorID,
+            attrs.ProductID,
+            preparsed.0,
+            &caps,
+            &mut report,
+            timestamp_ms,
+            native_timestamp_us,
+        )
+    }
+
+    pub fn parse_hid_report_buffer(
+        device_id: &str,
+        vendor_id: u16,
+        product_id: u16,
+        preparsed: PHIDP_PREPARSED_DATA,
+        caps: &HIDP_CAPS,
+        report: &mut [u8],
+        timestamp_ms: u64,
+        native_timestamp_us: u64,
+    ) -> Option<NativeControllerState> {
+        if vendor_id == 0x054C && (product_id == 0x0CE6 || product_id == 0x0DF2) {
+            if let Some(ds_state) =
+                parse_dualsense_usb_report(device_id, report, timestamp_ms, native_timestamp_us)
+            {
+                return Some(ds_state);
+            }
         }
 
         // Read active buttons on UsagePage 0x09 (Button)
@@ -1257,8 +1415,8 @@ mod win_native {
                 None,
                 usage_list.as_mut_ptr(),
                 &mut usage_len,
-                preparsed.0,
-                &mut report,
+                preparsed,
+                report,
             )
         };
         let active_usages = &usage_list[..usize::min(usage_len as usize, max_buttons)];
@@ -1267,7 +1425,7 @@ mod win_native {
         let mut vcaps = vec![HIDP_VALUE_CAPS::default(); vcaps_len as usize];
         if vcaps_len > 0 {
             let _ = unsafe {
-                HidP_GetValueCaps(HidP_Input, vcaps.as_mut_ptr(), &mut vcaps_len, preparsed.0)
+                HidP_GetValueCaps(HidP_Input, vcaps.as_mut_ptr(), &mut vcaps_len, preparsed)
             };
         }
 
@@ -1297,8 +1455,8 @@ mod win_native {
                     None,
                     usage,
                     &mut raw_u32,
-                    preparsed.0,
-                    &mut report,
+                    preparsed,
+                    report,
                 )
             };
             if status != windows::Win32::Devices::HumanInterfaceDevice::HIDP_STATUS_SUCCESS {
@@ -1312,8 +1470,8 @@ mod win_native {
                     None,
                     usage,
                     &mut scaled_i32,
-                    preparsed.0,
-                    &mut report,
+                    preparsed,
+                    report,
                 )
             } == windows::Win32::Devices::HumanInterfaceDevice::HIDP_STATUS_SUCCESS;
 
@@ -1340,7 +1498,6 @@ mod win_native {
             value: if pressed { 1.0 } else { 0.0 },
         };
 
-        // Map standard HID button usages 1..13 + hat switch into 17-button Standard Gamepad order
         let buttons = vec![
             btn(has_btn(2)), // Cross / A
             btn(has_btn(3)), // Circle / B
@@ -1396,6 +1553,166 @@ mod win_native {
             raw_button_count: 17,
             raw_axis_count: 4,
         })
+    }
+
+    pub struct HidStreamWorker {
+        stop_flag: Arc<AtomicBool>,
+        latest_state: Arc<Mutex<Option<NativeControllerState>>>,
+        last_error: Arc<Mutex<Option<String>>>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl HidStreamWorker {
+        pub fn start(device_id: String, path: String, stream_start: Instant) -> Self {
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let latest_state = Arc::new(Mutex::new(None));
+            let last_error = Arc::new(Mutex::new(None));
+
+            let stop_c = Arc::clone(&stop_flag);
+            let state_c = Arc::clone(&latest_state);
+            let err_c = Arc::clone(&last_error);
+
+            let handle = thread::spawn(move || {
+                let wide_path = to_wide_null(&path);
+                let dev_handle = match unsafe {
+                    CreateFileW(
+                        PCWSTR(wide_path.as_ptr()),
+                        GENERIC_READ_ACCESS,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        None,
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        None,
+                    )
+                } {
+                    Ok(h) if h != INVALID_HANDLE_VALUE => HandleGuard(h),
+                    Err(e) => {
+                        if let Ok(mut g) = err_c.lock() {
+                            *g = Some(format!("No se pudo abrir interfaz HID: {e}"));
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+
+                let mut preparsed_ptr = PHIDP_PREPARSED_DATA::default();
+                if unsafe { !HidD_GetPreparsedData(dev_handle.0, &mut preparsed_ptr) } {
+                    if let Ok(mut g) = err_c.lock() {
+                        *g = Some("HidD_GetPreparsedData falló.".to_owned());
+                    }
+                    return;
+                }
+                let preparsed = PreparsedGuard(preparsed_ptr);
+
+                let mut caps = HIDP_CAPS::default();
+                if unsafe { HidP_GetCaps(preparsed.0, &mut caps) }
+                    != windows::Win32::Devices::HumanInterfaceDevice::HIDP_STATUS_SUCCESS
+                    || caps.InputReportByteLength == 0
+                {
+                    return;
+                }
+
+                let mut attrs = HIDD_ATTRIBUTES {
+                    Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                    ..Default::default()
+                };
+                let _ = unsafe { HidD_GetAttributes(dev_handle.0, &mut attrs) };
+
+                let event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+                    Ok(ev) => HandleGuard(ev),
+                    Err(_) => return,
+                };
+
+                let mut report = vec![0u8; usize::from(caps.InputReportByteLength)];
+                while !stop_c.load(Ordering::SeqCst) {
+                    let _ = unsafe { ResetEvent(event.0) };
+                    let mut overlapped = OVERLAPPED {
+                        hEvent: event.0,
+                        ..Default::default()
+                    };
+
+                    let ok = unsafe {
+                        ReadFile(dev_handle.0, Some(&mut report), None, Some(&mut overlapped))
+                    };
+
+                    let mut bytes_read = 0u32;
+                    if ok.is_ok() {
+                        bytes_read = report.len() as u32;
+                    } else {
+                        let err = unsafe { windows::Win32::Foundation::GetLastError() };
+                        if err == ERROR_IO_PENDING {
+                            let wait = unsafe { WaitForSingleObject(event.0, 20) };
+                            if wait == WAIT_OBJECT_0 {
+                                if unsafe {
+                                    GetOverlappedResult(
+                                        dev_handle.0,
+                                        &overlapped,
+                                        &mut bytes_read,
+                                        false,
+                                    )
+                                }
+                                .is_err()
+                                {
+                                    break;
+                                }
+                            } else {
+                                unsafe {
+                                    let _ = CancelIoEx(dev_handle.0, Some(&overlapped));
+                                }
+                                continue;
+                            }
+                        } else {
+                            if let Ok(mut g) = err_c.lock() {
+                                *g = Some(format!("Error de lectura HID ({})", err.0));
+                            }
+                            break;
+                        }
+                    }
+
+                    if bytes_read > 0 {
+                        let ts = now_epoch_ms();
+                        let native_us = stream_start.elapsed().as_micros() as u64;
+                        let slice_len = usize::min(report.len(), bytes_read as usize);
+                        if let Some(parsed) = parse_hid_report_buffer(
+                            &device_id,
+                            attrs.VendorID,
+                            attrs.ProductID,
+                            preparsed.0,
+                            &caps,
+                            &mut report[..slice_len],
+                            ts,
+                            native_us,
+                        ) {
+                            if let Ok(mut g) = state_c.lock() {
+                                *g = Some(parsed);
+                            }
+                        }
+                    }
+                }
+            });
+
+            Self {
+                stop_flag,
+                latest_state,
+                last_error,
+                handle: Some(handle),
+            }
+        }
+
+        pub fn latest(&self) -> (Option<NativeControllerState>, Option<String>) {
+            let st = self.latest_state.lock().ok().and_then(|g| g.clone());
+            let err = self.last_error.lock().ok().and_then(|mut g| g.take());
+            (st, err)
+        }
+    }
+
+    impl Drop for HidStreamWorker {
+        fn drop(&mut self) {
+            self.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
     }
 
     pub fn poll_xinput_slot(
@@ -1558,6 +1875,12 @@ impl ControllerService {
         thread::spawn(move || {
             let stream_start = Instant::now();
             let mut last_rescan = Instant::now();
+            #[cfg(windows)]
+            let mut hid_workers: std::collections::HashMap<
+                String,
+                win_native::HidStreamWorker,
+            > = std::collections::HashMap::new();
+
             while service.inner.streaming.load(Ordering::SeqCst) {
                 if last_rescan.elapsed() >= Duration::from_millis(1000) {
                     let scan = service.scan();
@@ -1573,6 +1896,32 @@ impl ControllerService {
                         .lock()
                         .map(|g| g.clone())
                         .unwrap_or_default();
+
+                    // Reconcile persistent overlapped HID workers with currently connected non-XInput HID devices
+                    let active_hid_paths: std::collections::HashSet<String> = snapshot_devices
+                        .iter()
+                        .filter(|d| d.readable && d.xinput_slot.is_none())
+                        .filter_map(|d| d.device_path.clone())
+                        .collect();
+                    hid_workers.retain(|path, _| active_hid_paths.contains(path));
+
+                    for dev in &snapshot_devices {
+                        if dev.readable && dev.xinput_slot.is_none() {
+                            if let Some(path) = dev.device_path.as_ref() {
+                                if !hid_workers.contains_key(path) {
+                                    hid_workers.insert(
+                                        path.clone(),
+                                        win_native::HidStreamWorker::start(
+                                            dev.id.clone(),
+                                            path.clone(),
+                                            stream_start,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+
                     let ts = now_epoch_ms();
                     let native_us = stream_start.elapsed().as_micros() as u64;
                     let mut states = Vec::new();
@@ -1594,16 +1943,14 @@ impl ControllerService {
                                 );
                             }
                         } else if let Some(path) = dev.device_path.as_deref() {
-                            if let Some(state) =
-                                win_native::read_hid_input_snapshot(&dev.id, path, ts, native_us)
-                            {
-                                states.push(state);
-                            } else {
-                                service.record_event(
-                                    "hid_error",
-                                    &dev.id,
-                                    format!("No se pudo leer reporte HID de {}", dev.model_name),
-                                );
+                            if let Some(worker) = hid_workers.get(path) {
+                                let (st_opt, err_opt) = worker.latest();
+                                if let Some(state) = st_opt {
+                                    states.push(state);
+                                }
+                                if let Some(err) = err_opt {
+                                    service.record_event("hid_error", &dev.id, err);
+                                }
                             }
                         }
                     }
@@ -1685,6 +2032,13 @@ mod tests {
         let ds5 = lookup_model_by_vid_pid(Some("054C"), Some("0CE6"), "DualSense");
         assert_eq!(ds5.model_id, "ps5");
 
+        let ds5_edge = lookup_model_by_vid_pid(Some("054C"), Some("0DF2"), "DualSense Edge");
+        assert_eq!(ds5_edge.model_id, "ps5");
+        assert_eq!(ds5_edge.model_name, "Sony PlayStation 5 DualSense Edge");
+
+        let sony_unknown = lookup_model_by_vid_pid(Some("054C"), Some("9999"), "Sony Device");
+        assert_eq!(sony_unknown.model_id, "generic-usb");
+
         let x360 = lookup_model_by_vid_pid(Some("045E"), Some("028E"), "Xbox 360");
         assert_eq!(x360.model_id, "xbox-360");
 
@@ -1735,6 +2089,39 @@ mod tests {
 
         assert!((normalize_hid_axis(128, 0, 255) - 0.0039).abs() < 0.01);
         assert!((normalize_hid_trigger(255, 0, 255) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn parses_dualsense_usb_report_controls_and_triggers() {
+        let mut report = [0u8; 64];
+        report[0] = 0x01;
+        report[1] = 255; // LX full right
+        report[2] = 0; // LY full up
+        report[3] = 128; // RX center
+        report[4] = 128; // RY center
+        report[5] = 128; // L2 ~50%
+        report[6] = 255; // R2 100%
+        report[7] = 42; // Seq
+        report[8] = 0x20 | 0x02; // Cross + DPad East
+        report[9] = 0x10 | 0x20 | 0x01; // Create + Options + L1
+        report[10] = 0x01 | 0x02 | 0x04; // PS + Touchpad Click + Mute
+
+        let state = parse_dualsense_usb_report("hid-054C-0CE6-0", &report, 1000, 5000)
+            .expect("valid DualSense USB report");
+        assert_eq!(state.packet_number, Some(42));
+        assert_eq!(state.raw_button_count, 19);
+        assert!((state.axes[0] - 1.0).abs() < 0.001);
+        assert!((state.axes[1] + 1.0).abs() < 0.001);
+        assert!((state.triggers.left - (128.0 / 255.0)).abs() < 0.001);
+        assert!((state.triggers.right - 1.0).abs() < 0.001);
+        assert!(state.dpad.right);
+        assert!(state.buttons[0].pressed); // Cross
+        assert!(state.buttons[4].pressed); // L1
+        assert!(state.buttons[8].pressed); // Create
+        assert!(state.buttons[9].pressed); // Options
+        assert!(state.buttons[16].pressed); // PS
+        assert!(state.buttons[17].pressed); // Touchpad click
+        assert!(state.buttons[18].pressed); // Mute
     }
 
     #[test]

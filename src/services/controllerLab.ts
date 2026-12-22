@@ -2,6 +2,7 @@ import { Language } from '../types/evo';
 import {
   NativeBatteryInfo,
   NativeConnectivityStats,
+  NativeControllerState,
   NativeWindowsControllerDevice,
 } from '../types/platform';
 import { StorageLike } from './storage';
@@ -436,9 +437,11 @@ export function identifyControllerProfile(params: {
   ) {
     manufacturer = 'Sony Interactive Entertainment';
     family = 'playstation';
-    if (
+    if (productId === '0DF2' || lower.includes('dualsense edge')) {
+      modelId = 'ps5';
+      modelName = 'PlayStation 5 DualSense Edge';
+    } else if (
       productId === '0CE6' ||
-      productId === '0DF2' ||
       lower.includes('dualsense') ||
       lower.includes('0ce6')
     ) {
@@ -462,8 +465,9 @@ export function identifyControllerProfile(params: {
       modelId = 'ps3';
       modelName = 'PlayStation 3 DualShock 3';
     } else {
-      modelId = 'ps4';
-      modelName = 'PlayStation Controller';
+      modelId = 'generic-usb';
+      family = 'generic';
+      modelName = 'Sony PlayStation HID Device';
     }
   } else if (
     vendorId === '057E' ||
@@ -1638,4 +1642,90 @@ export function saveControllerReport(
     }
   }
   return next;
+}
+
+export interface UnifiedControllerInput {
+  key: string;
+  source: 'native' | 'browser';
+  browserIndex: number | null;
+  id: string;
+  mapping: string;
+  connected: boolean;
+  timestamp: number;
+  nativeTimestampUs?: number;
+  packetNumber?: number | null;
+  buttons: Array<{ pressed: boolean; value: number }>;
+  axes: number[];
+  hasVibration: boolean;
+  nativeDevice?: NativeWindowsControllerDevice;
+}
+
+/**
+ * Merges Native Windows HID/XInput devices with Web Gamepad API snapshots without
+ * discarding secondary controllers or duplicating the same physical device.
+ */
+export function mergeControllerSources(
+  nativeDevices: readonly NativeWindowsControllerDevice[],
+  nativeStates: Readonly<Record<string, NativeControllerState>>,
+  browserSnapshots: readonly UnifiedControllerInput[]
+): UnifiedControllerInput[] {
+  const result: UnifiedControllerInput[] = [];
+  const consumedBrowserKeys = new Set<string>();
+
+  for (const dev of nativeDevices) {
+    if (!dev.readable) continue;
+
+    // Find matching browser snapshot (by VID/PID or model name) in case we need fallback live inputs or rumble
+    const matchingBrowser = browserSnapshots.find((b) => {
+      if (consumedBrowserKeys.has(b.key)) return false;
+      const bIds = extractHardwareIds(b.id);
+      if (dev.vendorId && dev.productId && bIds.vendorId && bIds.productId) {
+        return bIds.vendorId === dev.vendorId && bIds.productId === dev.productId;
+      }
+      const matched = matchNativeWindowsController(b.id, [dev]);
+      return Boolean(matched);
+    });
+
+    if (matchingBrowser) {
+      consumedBrowserKeys.add(matchingBrowser.key);
+    }
+
+    const st = nativeStates[dev.id];
+    const useBrowserLive = !st && Boolean(matchingBrowser);
+
+    result.push({
+      key: `native-${dev.id}`,
+      source: 'native',
+      browserIndex: matchingBrowser?.browserIndex ?? null,
+      id: `${dev.modelName} (${dev.vendorId ?? 'HID'}:${dev.productId ?? '0000'})`,
+      mapping: 'standard',
+      connected: st ? st.connected : true,
+      timestamp: st ? st.timestampMs : matchingBrowser?.timestamp ?? 0,
+      nativeTimestampUs: st?.nativeTimestampUs,
+      packetNumber: st?.packetNumber ?? null,
+      buttons: st
+        ? st.buttons
+        : useBrowserLive && matchingBrowser
+          ? matchingBrowser.buttons
+          : Array.from({ length: Math.max(17, dev.buttonCount) }, () => ({
+              pressed: false,
+              value: 0,
+            })),
+      axes: st
+        ? st.axes
+        : useBrowserLive && matchingBrowser
+          ? matchingBrowser.axes
+          : [0, 0, 0, 0],
+      hasVibration: dev.supportsRumble || Boolean(matchingBrowser?.hasVibration),
+      nativeDevice: dev,
+    });
+  }
+
+  for (const b of browserSnapshots) {
+    if (!consumedBrowserKeys.has(b.key)) {
+      result.push(b);
+    }
+  }
+
+  return result;
 }
