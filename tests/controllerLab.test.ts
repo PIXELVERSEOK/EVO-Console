@@ -26,6 +26,10 @@ import {
   isExclusiveControllerMode,
   resolveInputFocusMode,
 } from '../src/hooks/useInputNav.ts';
+import {
+  CONTROLLER_VISUAL_REGISTRY,
+  resolveVisualProfile,
+} from '../src/services/controllerVisualRegistry.ts';
 
 function makeMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -561,6 +565,29 @@ test('mergeControllerSources fuses Native HID + Gamepad API without hiding secon
     hasVibrationActuator: false,
   });
   assert.equal(unknownSony.modelId, 'generic-usb');
+});
+
+test('Controller Visual Registry defines 11 distinct profiles with accurate DualSense/Xbox/Switch layouts', () => {
+  const keys = Object.keys(CONTROLLER_VISUAL_REGISTRY);
+  assert.equal(keys.length, 11);
+
+  const ps5 = resolveVisualProfile({ modelId: 'ps5', vendorId: '054C', productId: '0CE6' });
+  assert.equal(ps5.visualId, 'ps5');
+  assert.equal(ps5.features.touchpad, true);
+  assert.equal(ps5.features.muteButton, true);
+  assert.notEqual(ps5.shellPath, CONTROLLER_VISUAL_REGISTRY['ps3'].shellPath);
+
+  const edge = resolveVisualProfile({ modelId: 'ps5', vendorId: '054C', productId: '0DF2' });
+  assert.equal(edge.visualId, 'ps5-edge');
+  assert.equal(edge.features.fnPaddles, true);
+
+  const joyL = resolveVisualProfile({ modelId: 'generic-usb', vendorId: '057E', productId: '2006' });
+  assert.equal(joyL.visualId, 'joycon-l');
+  assert.equal(joyL.sticks.length, 1);
+
+  const joyR = resolveVisualProfile({ modelId: 'generic-usb', vendorId: '057E', productId: '2007' });
+  assert.equal(joyR.visualId, 'joycon-r');
+  assert.equal(joyR.sticks.length, 1);
 });
 
 console.log(`\nController Lab tests: ${passed} passed.`);

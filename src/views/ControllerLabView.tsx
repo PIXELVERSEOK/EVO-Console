@@ -159,6 +159,7 @@ export function ControllerLabView({
   const runningInTauri = isTauri();
 
   const [activeTab, setActiveTab] = useState<LabTabId>('overview');
+  const [controllerExpanded, setControllerExpanded] = useState(false);
   const [browserSnapshots, setBrowserSnapshots] = useState<UnifiedGamepadSnapshot[]>([]);
   const [nativeDevices, setNativeDevices] = useState<NativeWindowsControllerDevice[]>([]);
   const [nativeStates, setNativeStates] = useState<Record<string, NativeControllerState>>({});
@@ -1320,72 +1321,237 @@ export function ControllerLabView({
               </div>
             </section>
 
-            {/* TAB 1: OVERVIEW & LIVE MODEL VISUALIZER + BUTTON TELEMETRY */}
+            {/* TAB 1: AAA 4-ZONE LABORATORY (LEFT DEVICES, CENTER VISUALIZER, RIGHT TELEMETRY, BOTTOM DIAGNOSTICS) */}
             {activeTab === 'overview' && (
-              <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-                <div className="evo-panel-strong rounded-[28px] p-6">
-                  <ControllerVisualizer
-                    modelId={profile.modelId}
-                    family={profile.family}
-                    buttons={activePad.buttons}
-                    axes={activePad.axes}
-                    deadzonePct={
-                      leftDrift?.recommendedDeadzonePct ??
-                      rightDrift?.recommendedDeadzonePct ??
-                      8
-                    }
-                    leftTravel={leftTravel}
-                    rightTravel={rightTravel}
-                    language={language}
-                  />
-                </div>
+              <div className="space-y-6">
+                <section
+                  className={`grid gap-5 ${
+                    controllerExpanded
+                      ? 'grid-cols-1'
+                      : 'xl:grid-cols-[290px_1fr_340px]'
+                  }`}
+                >
+                  {/* LEFT SIDEBAR: CONNECTED DEVICES & MULTI-DEVICE SELECTOR */}
+                  {!controllerExpanded && (
+                    <aside className="evo-panel rounded-[28px] p-5 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="font-display text-xl font-bold text-white">
+                          {es ? 'Dispositivos' : 'Devices'}
+                        </h3>
+                        <span className="font-mono-tabular rounded-full bg-[#087EFF]/16 px-2.5 py-0.5 text-[10px] font-bold text-[#60B4FF]">
+                          {unifiedControllers.length} {es ? 'ACTIVO(S)' : 'ACTIVE'}
+                        </span>
+                      </div>
 
-                <div className="evo-panel rounded-[28px] p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display text-2xl font-bold text-white">
-                      {es ? 'Diagnóstico Individual de Botones' : 'Individual Button Telemetry'}
-                    </h3>
-                    <span className="font-mono-tabular text-xs text-[#A1A1AA]">
-                      {testedCount}/{activePad.buttons.length} {es ? 'probados' : 'tested'}
-                    </span>
+                      <div className="space-y-2.5">
+                        {unifiedControllers.map((item, idx) => {
+                          const isSelected = item.key === activePad.key;
+                          const isUsb =
+                            item.nativeDevice?.instanceId.toUpperCase().includes('USB') ||
+                            item.nativeDevice?.instanceId.toUpperCase().includes('MI_') ||
+                            item.nativeDevice?.battery.powerSource === 'wired';
+                          const connBadge =
+                            item.source === 'native'
+                              ? isUsb
+                                ? 'USB'
+                                : item.nativeDevice?.protocol ?? 'HID'
+                              : 'Gamepad API';
+
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => setSelectedKey(item.key)}
+                              className={`w-full rounded-2xl border p-3.5 text-left transition-all ${
+                                isSelected
+                                  ? 'border-[#F5D400] bg-[#F5D400]/[0.09] shadow-[0_8px_24px_rgba(245,212,0,0.12)]'
+                                  : 'border-white/[0.08] bg-[#0B0D11] hover:border-white/[0.2]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono-tabular text-[10px] font-bold text-[#087EFF]">
+                                  #{idx + 1} · {connBadge}
+                                </span>
+                                {isSelected && (
+                                  <span className="h-2 w-2 rounded-full bg-[#F5D400]" />
+                                )}
+                              </div>
+                              <p className="mt-1 truncate text-xs font-bold text-white">
+                                {item.nativeDevice?.modelName ?? item.id}
+                              </p>
+                              <p className="font-mono-tabular mt-1 truncate text-[10px] text-[#7E8594]">
+                                {item.nativeDevice
+                                  ? `${item.nativeDevice.vendorId ?? 'N/D'}:${item.nativeDevice.productId ?? 'N/D'} · ${item.nativeDevice.protocol}`
+                                  : 'Web Gamepad API'}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="rounded-2xl border border-white/[0.06] bg-[#0B0D11] p-3 text-[11px] text-[#9CA3AF] space-y-1">
+                        <p className="font-mono-tabular text-[10px] font-bold text-white">
+                          {es ? 'SENSORES / INTERFAZ' : 'SENSORS / INTERFACE'}
+                        </p>
+                        <p>
+                          {es ? 'Vibración:' : 'Rumble:'}{' '}
+                          {profile.capabilities.rumble
+                            ? es
+                              ? 'Disponible'
+                              : 'Available'
+                            : es
+                              ? 'No expuesta'
+                              : 'Unavailable'}
+                        </p>
+                        <p>
+                          {es ? 'Giroscopio / Touch:' : 'Gyro / Touch:'}{' '}
+                          {es ? 'No expuesto en este canal' : 'Not exposed on this channel'}
+                        </p>
+                      </div>
+                    </aside>
+                  )}
+
+                  {/* CENTER STAGE: LARGE-SCALE MODEL-SPECIFIC INTERACTIVE RENDERER */}
+                  <div className="evo-panel-strong rounded-[28px] p-5 sm:p-6">
+                    <ControllerVisualizer
+                      modelId={profile.modelId}
+                      modelName={profile.modelName}
+                      vendorId={profile.vendorId}
+                      productId={profile.productId}
+                      family={profile.family}
+                      buttons={activePad.buttons}
+                      axes={activePad.axes}
+                      deadzonePct={
+                        leftDrift?.recommendedDeadzonePct ??
+                        rightDrift?.recommendedDeadzonePct ??
+                        8
+                      }
+                      leftTravel={leftTravel}
+                      rightTravel={rightTravel}
+                      language={language}
+                      expanded={controllerExpanded}
+                      onToggleExpand={() => setControllerExpanded((v) => !v)}
+                    />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {activePad.buttons.map((button, index) => {
-                      const entry = buttonDiagnostics?.perButton[index];
-                      return (
-                        <div
-                          key={index}
-                          className={`rounded-xl border px-3 py-2.5 transition-colors ${
-                            button.pressed
-                              ? 'border-[#F5D400] bg-[#F5D400]/14 text-[#F5D400]'
-                              : entry?.stuck
-                                ? 'border-red-500/50 bg-red-500/10 text-red-300'
-                                : entry && entry.pressCount > 0
-                                  ? 'border-[#087EFF]/45 bg-[#087EFF]/10 text-white'
-                                  : 'border-white/[0.08] bg-[#0B0D11] text-[#A1A1AA]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 text-xs font-bold">
-                            <span className="truncate">
-                              {buttonLabel(index, profile.family, profile.modelId, language)}
-                            </span>
-                            <span className="font-mono-tabular text-[10px]">
-                              {Math.round(button.value * 100)}%
-                            </span>
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between font-mono-tabular text-[9px] text-[#9CA3AF]">
-                            <span>#{entry?.pressCount ?? 0}x</span>
-                            <span>
-                              {entry?.lastResponseMs ? `${entry.lastResponseMs}ms` : '—'}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                  {/* RIGHT SIDEBAR: LIVE BUTTONS, TRIGGERS, POLLING & SENSORS */}
+                  {!controllerExpanded && (
+                    <aside className="evo-panel rounded-[28px] p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-display text-xl font-bold text-white">
+                          {es ? 'Telemetría en Vivo' : 'Live Telemetry'}
+                        </h3>
+                        <span className="font-mono-tabular text-xs text-[#F5D400]">
+                          {testedCount}/{activePad.buttons.length}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+                        {activePad.buttons.map((button, index) => {
+                          const entry = buttonDiagnostics?.perButton[index];
+                          return (
+                            <div
+                              key={index}
+                              className={`rounded-xl border px-2.5 py-2 transition-colors ${
+                                button.pressed
+                                  ? 'border-[#F5D400] bg-[#F5D400]/16 text-[#F5D400]'
+                                  : entry?.stuck
+                                    ? 'border-red-500/50 bg-red-500/10 text-red-300'
+                                    : entry && entry.pressCount > 0
+                                      ? 'border-[#087EFF]/45 bg-[#087EFF]/10 text-white'
+                                      : 'border-white/[0.08] bg-[#0B0D11] text-[#A1A1AA]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                                <span className="truncate">
+                                  {buttonLabel(index, profile.family, profile.modelId, language)}
+                                </span>
+                                <span className="font-mono-tabular text-[9px]">
+                                  {Math.round(button.value * 100)}%
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-center justify-between font-mono-tabular text-[9px] text-[#9CA3AF]">
+                                <span>#{entry?.pressCount ?? 0}x</span>
+                                <span>
+                                  {entry?.lastResponseMs ? `${entry.lastResponseMs}ms` : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </aside>
+                  )}
+                </section>
+
+                {/* BOTTOM ZONE: QUICK DIAGNOSTICS SUMMARY (DRIFT, DEADZONE, JITTER, SYMMETRY, REPEATABILITY) */}
+                <section className="evo-panel rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
+                        DRIFT LS / RS
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-white">
+                        {leftDrift ? leftDrift.maxOffset.toFixed(3) : '—'} /{' '}
+                        {rightDrift ? rightDrift.maxOffset.toFixed(3) : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
+                        DEADZONE SUG.
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#F5D400]">
+                        {leftDrift ? `${leftDrift.recommendedDeadzonePct}%` : '—'} /{' '}
+                        {rightDrift ? `${rightDrift.recommendedDeadzonePct}%` : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
+                        MICRO-JITTER
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-white">
+                        {leftDrift ? `${leftDrift.jitterStdDev.toFixed(4)} σ` : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
+                        ASIMETRÍA X/Y
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#087EFF]">
+                        {leftTravel ? `${leftTravel.xyAsymmetryPct}%` : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
+                        POLLING REAL
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-white">
+                        {pollingStats.sampleCount > 0 ? `${pollingStats.effectiveHz} Hz` : sampleRateHz ? `${sampleRateHz} Hz` : '—'}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              </section>
+
+                  <div className="flex flex-wrap gap-2">
+                    <ConsoleButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() => runDriftTest(1800)}
+                      disabled={driftTesting}
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      {driftTesting ? (es ? 'Midiendo…' : 'Sampling…') : es ? 'Medir Drift' : 'Measure Drift'}
+                    </ConsoleButton>
+                    <ConsoleButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setActiveTab('studio')}
+                    >
+                      <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                      Precision Studio
+                    </ConsoleButton>
+                  </div>
+                </section>
+              </div>
             )}
 
             {/* TAB 2: PRECISION CALIBRATION STUDIO */}
