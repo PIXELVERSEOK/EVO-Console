@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import {
   Activity,
   AlertTriangle,
@@ -31,48 +29,27 @@ import {
   StickCloudAndHistogram,
   TriggerLinearityChart,
 } from '../components/ControllerDiagnosticsCharts';
-import { ControllerVisualizer } from '../components/ControllerVisualizer';
+import { ControllerGuidedQuickTest } from '../components/ControllerGuidedQuickTest';
 import { ControllerInnovationPanel } from '../components/ControllerInnovationPanel';
+import { ControllerVisualizer } from '../components/ControllerVisualizer';
 import { PrecisionCalibrationStudio } from '../components/PrecisionCalibrationStudio';
 import { Dictionary } from '../data/i18n';
+import { useControllerSessions } from '../hooks/useControllerSessions';
 import {
-  buildDiagnosticReport,
   compareDiagnosticReports,
-  computeConditionScore,
   CONTROLLER_COMPATIBILITY_MATRIX,
   ControllerDiagnosticReport,
-  ControllerFamily,
-  ControllerModelId,
-  ControllerProfile,
   correlateFaults,
   DiagnosticComponentStatus,
-  evaluateButtonDiagnostics,
-  evaluatePollingStability,
-  evaluateStickDrift,
-  evaluateStickTravel,
-  evaluateTriggerChannel,
   formatControllerReportMarkdown,
-  identifyControllerProfile,
-  InputProtocol,
   loadControllerReportHistory,
   loadSavedControllerReports,
-  mergeControllerSources,
   saveControllerReport,
   StickCalibrationProfile,
-  StickDriftResult,
-  StickSample,
-  StickTravelResult,
-  UnifiedControllerInput,
-  VibrationDiagnosticResult,
 } from '../services/controllerLab';
+import { CapabilityAvailability } from '../services/controllerSessionManager';
 import { Language } from '../types/evo';
-import {
-  EvoPlatform,
-  NativeConnectivityStats,
-  NativeControllerScanResult,
-  NativeControllerState,
-  NativeWindowsControllerDevice,
-} from '../types/platform';
+import { EvoPlatform } from '../types/platform';
 
 interface ControllerLabViewProps {
   language: Language;
@@ -82,9 +59,7 @@ interface ControllerLabViewProps {
   onExitTest?: () => void;
 }
 
-type LabTabId = 'overview' | 'studio' | 'innovation' | 'sticks' | 'telemetry' | 'suite' | 'reports';
-
-type UnifiedGamepadSnapshot = UnifiedControllerInput;
+type LabSectionId = 'detection' | 'live' | 'diagnostics' | 'calibration' | 'autopsy' | 'history';
 
 function readRawGamepads(): Gamepad[] {
   if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
@@ -96,7 +71,7 @@ function readRawGamepads(): Gamepad[] {
 function buttonLabel(index: number, family: string, modelId: string, language: Language): string {
   const es = language === 'es';
   if (family === 'playstation') {
-    const selectLabel = modelId === 'ps3' ? 'SELECT' : modelId === 'ps5' ? 'Create' : 'Share';
+    const selectLabel = modelId === 'ps3' ? 'SELECT' : modelId === 'ps5' || modelId === 'ps5-edge' ? 'Create' : 'Share';
     const startLabel = modelId === 'ps3' ? 'START' : 'Options';
     const ps = es
       ? ['Cruz ✕', 'Círculo ○', 'Cuadrado □', 'Triángulo △', 'L1', 'R1', 'L2', 'R2', selectLabel, startLabel, 'L3', 'R3', '↑', '↓', '←', '→', 'PS', 'Touchpad', 'Mute']
@@ -115,35 +90,32 @@ function buttonLabel(index: number, family: string, modelId: string, language: L
 function statusBadgeMeta(status: DiagnosticComponentStatus, es: boolean) {
   switch (status) {
     case 'correct':
-      return {
-        label: es ? 'Correcto' : 'Healthy',
-        cls: 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30',
-      };
+      return { label: es ? 'Correcto' : 'Healthy', cls: 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30' };
     case 'warning':
-      return {
-        label: es ? 'Advertencia' : 'Warning',
-        cls: 'bg-[#F5D400]/15 text-[#F5D400] ring-[#F5D400]/35',
-      };
+      return { label: es ? 'Advertencia' : 'Warning', cls: 'bg-[#F5D400]/15 text-[#F5D400] ring-[#F5D400]/35' };
     case 'fault':
-      return {
-        label: es ? 'Falla' : 'Fault',
-        cls: 'bg-red-500/18 text-red-300 ring-red-400/35',
-      };
+      return { label: es ? 'Falla' : 'Fault', cls: 'bg-red-500/18 text-red-300 ring-red-400/35' };
     case 'unsupported':
-      return {
-        label: es ? 'No compatible' : 'Unsupported',
-        cls: 'bg-white/[0.06] text-[#9CA3AF] ring-white/[0.12]',
-      };
+      return { label: es ? 'No compatible' : 'Unsupported', cls: 'bg-white/[0.06] text-[#9CA3AF] ring-white/[0.12]' };
     case 'unavailable':
-      return {
-        label: es ? 'Dato no disponible' : 'Unavailable',
-        cls: 'bg-white/[0.06] text-[#9CA3AF] ring-white/[0.12]',
-      };
+      return { label: es ? 'Dato no disponible' : 'Unavailable', cls: 'bg-white/[0.06] text-[#9CA3AF] ring-white/[0.12]' };
     default:
-      return {
-        label: es ? 'No comprobado' : 'Untested',
-        cls: 'bg-[#087EFF]/14 text-[#60B4FF] ring-[#087EFF]/30',
-      };
+      return { label: es ? 'No comprobado' : 'Untested', cls: 'bg-[#087EFF]/14 text-[#60B4FF] ring-[#087EFF]/30' };
+  }
+}
+
+function capabilityMeta(cap: CapabilityAvailability, es: boolean) {
+  switch (cap) {
+    case 'available':
+      return { label: es ? 'Disponible' : 'Available', cls: 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30' };
+    case 'fault_detected':
+      return { label: es ? 'Fallo detectado' : 'Fault detected', cls: 'bg-red-500/18 text-red-300 ring-red-400/35' };
+    case 'not_exposed_by_protocol':
+      return { label: es ? 'No expuesto por protocolo' : 'Not exposed by protocol', cls: 'bg-[#F5D400]/12 text-[#F5D400] ring-[#F5D400]/30' };
+    case 'untested':
+      return { label: es ? 'No comprobado' : 'Untested', cls: 'bg-[#087EFF]/14 text-[#60B4FF] ring-[#087EFF]/30' };
+    default:
+      return { label: es ? 'No compatible' : 'Unsupported', cls: 'bg-white/[0.06] text-[#9CA3AF] ring-white/[0.12]' };
   }
 }
 
@@ -156,59 +128,29 @@ export function ControllerLabView({
 }: ControllerLabViewProps) {
   const es = language === 'es';
   const labels = dict.controllerLab;
-  const runningInTauri = isTauri();
 
-  const [activeTab, setActiveTab] = useState<LabTabId>('overview');
+  const {
+    manager,
+    unifiedControllers,
+    degradedNativeDevices,
+    connectivity,
+    activePad,
+    activeProfile,
+    activeSession,
+    setSelectedKey,
+    scanning,
+    scanFeedback,
+    scanDevices,
+    frequencyMetrics,
+  } = useControllerSessions(platform);
+
+  const [activeSection, setActiveSection] = useState<LabSectionId>('live');
   const [controllerExpanded, setControllerExpanded] = useState(false);
-  const [browserSnapshots, setBrowserSnapshots] = useState<UnifiedGamepadSnapshot[]>([]);
-  const [nativeDevices, setNativeDevices] = useState<NativeWindowsControllerDevice[]>([]);
-  const [nativeStates, setNativeStates] = useState<Record<string, NativeControllerState>>({});
-  const [connectivity, setConnectivity] = useState<NativeConnectivityStats | null>(null);
-  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
 
-  const [selectedKey, setSelectedKey] = useState<string>('');
-  const [sampleRateHz, setSampleRateHz] = useState<number | null>(null);
-
-  // Interactive session tracking refs (avoid GC churn at 120Hz)
-  const sessionStartRef = useRef<number>(Date.now());
-  const pressedHistoryRef = useRef<Set<number>>(new Set());
-  const prevPressedRef = useRef<boolean[]>([]);
-  const pressCountsRef = useRef<Record<number, number>>({});
-  const lastPressedMsRef = useRef<Record<number, number>>({});
-  const lastResponseMsRef = useRef<Record<number, number>>({});
-  const lastReleaseTimeRef = useRef<Record<number, number>>({});
-  const chatterCountsRef = useRef<Record<number, number>>({});
-  const doubleTriggerCountsRef = useRef<Record<number, number>>({});
-  const fastTransitionCountsRef = useRef<Record<number, number>>({});
-  const phantomCountsRef = useRef<Record<number, number>>({});
-  const restingValuesRef = useRef<number[]>([]);
-  const ltSamplesRef = useRef<number[]>([]);
-  const rtSamplesRef = useRef<number[]>([]);
-
-  // Polling & timing refs
-  const intervalsRef = useRef<number[]>([]);
-  const uiDelaysRef = useRef<number[]>([]);
-  const spikeTsRef = useRef<number[]>([]);
-  const lastNativeUsRef = useRef<number | null>(null);
-  const lastPacketRef = useRef<number | null>(null);
-  const droppedPacketsRef = useRef<number>(0);
-
-  // Native Hz tracker
-  const nativeFramesRef = useRef({ count: 0, windowStart: performance.now() });
-
-  // Drift, Travel & Calibration state
-  const [driftTesting, setDriftTesting] = useState(false);
-  const driftLeftSamplesRef = useRef<StickSample[]>([]);
-  const driftRightSamplesRef = useRef<StickSample[]>([]);
-  const [leftDrift, setLeftDrift] = useState<StickDriftResult | null>(null);
-  const [rightDrift, setRightDrift] = useState<StickDriftResult | null>(null);
-
-  const [travelRecording, setTravelRecording] = useState(false);
-  const travelLeftSamplesRef = useRef<StickSample[]>([]);
-  const travelRightSamplesRef = useRef<StickSample[]>([]);
-  const [leftTravel, setLeftTravel] = useState<StickTravelResult | null>(null);
-  const [rightTravel, setRightTravel] = useState<StickTravelResult | null>(null);
+  const [suiteDurationSec, setSuiteDurationSec] = useState<number>(10);
+  const [suiteProgressPct, setSuiteProgressPct] = useState<number>(0);
+  const suiteTimerRef = useRef<number | null>(null);
+  const driftTimerRef = useRef<number | null>(null);
 
   const [leftCal, setLeftCal] = useState<StickCalibrationProfile>({
     centerX: 0,
@@ -223,595 +165,221 @@ export function ControllerLabView({
     outerScale: 1,
   });
 
-  // Automated test runner state
-  const [suiteRunning, setSuiteRunning] = useState<string | null>(null);
-  const [suiteDurationSec, setSuiteDurationSec] = useState<number>(10);
-  const [suiteProgressPct, setSuiteProgressPct] = useState<number>(0);
-  const suiteCancelRef = useRef<boolean>(false);
-
-  const [testedCount, setTestedCount] = useState(0);
   const [vibIntensityPct, setVibIntensityPct] = useState<number>(75);
-  const [hapticStatus, setHapticStatus] = useState<VibrationDiagnosticResult>({
-    supported: false,
-    independentMotors: false,
-    tested: false,
-    passed: null,
-    commandLatencyMs: null,
-    leftMotorTested: false,
-    rightMotorTested: false,
-    note: '',
-  });
-
   const [savedReports, setSavedReports] = useState<Record<string, ControllerDiagnosticReport>>(
     () => loadSavedControllerReports()
   );
   const [activeReport, setActiveReport] = useState<ControllerDiagnosticReport | null>(null);
   const [compareReportId, setCompareReportId] = useState<string>('');
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [, forceSessionTick] = useState(0);
 
-  const driftTestingRef = useRef(false);
-  const travelRecordingRef = useRef(false);
-  driftTestingRef.current = driftTesting;
-  travelRecordingRef.current = travelRecording;
-
+  // Sync InputFocusMode calibration flag
+  const activeTestKind = activeSession?.activeTestKind ?? 'none';
   useEffect(() => {
-    const isCalibrating = activeTab === 'studio' || driftTesting || travelRecording;
+    const isCalibrating = activeSection === 'calibration' || activeTestKind !== 'none';
     onCalibrationModeChange?.(isCalibrating);
     return () => {
       onCalibrationModeChange?.(false);
     };
-  }, [activeTab, driftTesting, travelRecording, onCalibrationModeChange]);
+  }, [activeSection, activeTestKind, onCalibrationModeChange]);
 
-  const handleScanDevices = useCallback(async () => {
-    setScanning(true);
-    setScanFeedback(null);
-    try {
-      if (platform.scanNativeControllers) {
-        const res = await platform.scanNativeControllers();
-        setNativeDevices(res.devices);
-        setConnectivity(res.connectivity);
-        const readableCount = res.devices.filter((d) => d.readable).length;
-        setScanFeedback(
-          res.devices.length === 0
-            ? es
-              ? 'Escaneo completado: 0 dispositivos de mando detectados por Windows.'
-              : 'Scan complete: 0 controller devices detected by Windows.'
-            : es
-              ? `Escaneo completado: ${res.devices.length} dispositivo(s) detectado(s) (${readableCount} con lectura activa).`
-              : `Scan complete: ${res.devices.length} device(s) detected (${readableCount} readable).`
-        );
-      } else {
-        const pads = readRawGamepads();
-        setScanFeedback(
-          es
-            ? `Escaneo Gamepad API: ${pads.length} mando(s) activo(s).`
-            : `Gamepad API scan: ${pads.length} active controller(s).`
-        );
-      }
-    } catch (err) {
-      setScanFeedback(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScanning(false);
+  // Clean up any active timers when switching device or unmounting
+  const clearTimers = useCallback(() => {
+    if (suiteTimerRef.current !== null) {
+      window.clearInterval(suiteTimerRef.current);
+      suiteTimerRef.current = null;
     }
-  }, [es, platform]);
+    if (driftTimerRef.current !== null) {
+      window.clearTimeout(driftTimerRef.current);
+      driftTimerRef.current = null;
+    }
+  }, []);
 
-  // Native Tauri Windows real-time event stream (SetupAPI + HID + XInput)
   useEffect(() => {
-    if (!runningInTauri || !platform.startNativeControllerStream) return;
-    let active = true;
-    let unlistenDevices: (() => void) | null = null;
-    let unlistenStates: (() => void) | null = null;
+    return () => clearTimers();
+  }, [clearTimers]);
 
-    const setup = async () => {
-      unlistenDevices = await listen<NativeControllerScanResult>(
-        'evo://controllers-updated',
-        (event) => {
-          if (!active) return;
-          setNativeDevices(event.payload.devices);
-          if (event.payload.connectivity) {
-            setConnectivity(event.payload.connectivity);
-          }
-        }
-      );
-
-      unlistenStates = await listen<NativeControllerState[]>(
-        'evo://controller-states',
-        (event) => {
-          if (!active) return;
-          const map: Record<string, NativeControllerState> = {};
-          for (const st of event.payload) {
-            map[st.id] = st;
-          }
-          setNativeStates(map);
-
-          const now = performance.now();
-          nativeFramesRef.current.count += 1;
-          if (now - nativeFramesRef.current.windowStart >= 500) {
-            const hz = Math.round(
-              (nativeFramesRef.current.count * 1000) /
-                (now - nativeFramesRef.current.windowStart)
-            );
-            setSampleRateHz(hz);
-            nativeFramesRef.current = { count: 0, windowStart: now };
-          }
-        }
-      );
-
-      await platform.startNativeControllerStream?.();
-    };
-
-    void setup();
-
-    return () => {
-      active = false;
-      unlistenDevices?.();
-      unlistenStates?.();
-      void platform.stopNativeControllerStream?.();
-    };
-  }, [platform, runningInTauri]);
-
-  // Browser Gamepad API fallback
-  useEffect(() => {
-    let rafId = 0;
-    let frameCount = 0;
-    let hzWindowStart = performance.now();
-    let mounted = true;
-
-    const tick = (now: number) => {
-      if (!mounted) return;
-      const pads = readRawGamepads();
-      if (pads.length === 0) {
-        setBrowserSnapshots([]);
-        rafId = 0;
-        return;
-      }
-
-      const next: UnifiedGamepadSnapshot[] = pads.map((pad) => ({
-        key: `browser-${pad.index}`,
-        source: 'browser',
-        browserIndex: pad.index,
-        id: pad.id,
-        mapping: pad.mapping,
-        connected: pad.connected,
-        timestamp: pad.timestamp,
-        buttons: pad.buttons.map((b) => ({ pressed: b.pressed, value: b.value })),
-        axes: Array.from(pad.axes),
-        hasVibration: Boolean(pad.vibrationActuator),
-      }));
-      setBrowserSnapshots(next);
-
-      frameCount += 1;
-      if (now - hzWindowStart >= 500) {
-        if (!runningInTauri) {
-          setSampleRateHz(Math.round((frameCount * 1000) / (now - hzWindowStart)));
-        }
-        frameCount = 0;
-        hzWindowStart = now;
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const handleChange = () => {
-      const pads = readRawGamepads();
-      if (pads.length === 0) {
-        setBrowserSnapshots([]);
-        return;
-      }
-      if (!rafId) {
-        frameCount = 0;
-        hzWindowStart = performance.now();
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
-    window.addEventListener('gamepadconnected', handleChange);
-    window.addEventListener('gamepaddisconnected', handleChange);
-    handleChange();
-    const timer = window.setInterval(() => {
-      if (!rafId && readRawGamepads().length > 0) handleChange();
-    }, 600);
-
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-      if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('gamepadconnected', handleChange);
-      window.removeEventListener('gamepaddisconnected', handleChange);
-    };
-  }, [runningInTauri]);
-
-  // Merge native devices + browser gamepads WITHOUT duplicating physical devices or hiding other sources
-  const unifiedControllers = useMemo<UnifiedGamepadSnapshot[]>(
-    () => mergeControllerSources(nativeDevices, nativeStates, browserSnapshots),
-    [nativeDevices, nativeStates, browserSnapshots]
-  );
-
-  const degradedNativeDevices = useMemo(
-    () => nativeDevices.filter((d) => !d.readable),
-    [nativeDevices]
-  );
-
-  const activePad = useMemo(() => {
-    if (unifiedControllers.length === 0) return null;
-    return unifiedControllers.find((c) => c.key === selectedKey) ?? unifiedControllers[0];
-  }, [unifiedControllers, selectedKey]);
-
-  const resetControllerSession = useCallback(
-    (initialButtons: Array<{ pressed: boolean; value: number }>) => {
-      sessionStartRef.current = Date.now();
-      pressedHistoryRef.current = new Set();
-      prevPressedRef.current = initialButtons.map((b) => b.pressed);
-      pressCountsRef.current = {};
-      lastPressedMsRef.current = {};
-      lastResponseMsRef.current = {};
-      lastReleaseTimeRef.current = {};
-      chatterCountsRef.current = {};
-      doubleTriggerCountsRef.current = {};
-      fastTransitionCountsRef.current = {};
-      phantomCountsRef.current = {};
-      restingValuesRef.current = initialButtons.map((b) => b.value);
-      ltSamplesRef.current = [];
-      rtSamplesRef.current = [];
-      intervalsRef.current = [];
-      uiDelaysRef.current = [];
-      spikeTsRef.current = [];
-      lastNativeUsRef.current = null;
-      lastPacketRef.current = null;
-      droppedPacketsRef.current = 0;
-      driftLeftSamplesRef.current = [];
-      driftRightSamplesRef.current = [];
-      travelLeftSamplesRef.current = [];
-      travelRightSamplesRef.current = [];
-      setLeftDrift(null);
-      setRightDrift(null);
-      setLeftTravel(null);
-      setRightTravel(null);
-      setTestedCount(0);
-      setActiveReport(null);
-      setHapticStatus({
-        supported: false,
-        independentMotors: false,
-        tested: false,
-        passed: null,
-        commandLatencyMs: null,
-        leftMotorTested: false,
-        rightMotorTested: false,
-        note: '',
-      });
+  const handleSelectDevice = useCallback(
+    (key: string) => {
+      clearTimers();
+      setSuiteProgressPct(0);
+      setSelectedKey(key);
     },
-    []
+    [clearTimers, setSelectedKey]
   );
 
-  useEffect(() => {
-    if (!activePad) return;
-    resetControllerSession(activePad.buttons);
-  }, [activePad?.key, resetControllerSession]);
-
-  // Process live input frames (buttons, triggers, polling timing, drift, travel)
-  useEffect(() => {
-    if (!activePad) return;
-    const nowPerf = performance.now();
-    const nowEpoch = Date.now();
-
-    // Polling timing telemetry
-    if (typeof activePad.nativeTimestampUs === 'number' && activePad.nativeTimestampUs > 0) {
-      if (lastNativeUsRef.current !== null && activePad.nativeTimestampUs > lastNativeUsRef.current) {
-        const dtMs = (activePad.nativeTimestampUs - lastNativeUsRef.current) / 1000;
-        intervalsRef.current.push(dtMs);
-        if (intervalsRef.current.length > 360) intervalsRef.current.shift();
-        if (dtMs > 30) {
-          spikeTsRef.current.push(nowEpoch);
-          if (spikeTsRef.current.length > 20) spikeTsRef.current.shift();
-        }
-      }
-      lastNativeUsRef.current = activePad.nativeTimestampUs;
-      if (activePad.timestamp > 0) {
-        const deliveryMs = Math.max(0, Math.min(250, nowEpoch - activePad.timestamp));
-        uiDelaysRef.current.push(deliveryMs);
-        if (uiDelaysRef.current.length > 200) uiDelaysRef.current.shift();
-      }
-    }
-
-    if (typeof activePad.packetNumber === 'number') {
-      if (
-        lastPacketRef.current !== null &&
-        activePad.packetNumber > lastPacketRef.current + 1
-      ) {
-        // Note: dwPacketNumber only increments on state change in XInput, so gaps >1 mean rapid changes
-        // Only count as dropped if >4 skipped within 1 poll interval
-        if (activePad.packetNumber - lastPacketRef.current > 4) {
-          droppedPacketsRef.current += 1;
-        }
-      }
-      lastPacketRef.current = activePad.packetNumber;
-    }
-
-    activePad.buttons.forEach((btn, idx) => {
-      const prev = prevPressedRef.current[idx] ?? false;
-      if (btn.pressed) {
-        pressedHistoryRef.current.add(idx);
-        if (!prev) {
-          pressCountsRef.current[idx] = (pressCountsRef.current[idx] ?? 0) + 1;
-          const prevPress = lastPressedMsRef.current[idx] ?? 0;
-          if (prevPress > 0) {
-            const delta = nowPerf - prevPress;
-            lastResponseMsRef.current[idx] = Number(delta.toFixed(1));
-            if (delta < 85) {
-              doubleTriggerCountsRef.current[idx] =
-                (doubleTriggerCountsRef.current[idx] ?? 0) + 1;
-            }
-          }
-          lastPressedMsRef.current[idx] = nowEpoch;
-
-          const lastRelease = lastReleaseTimeRef.current[idx] ?? 0;
-          if (lastRelease > 0 && nowPerf - lastRelease < 18) {
-            chatterCountsRef.current[idx] = (chatterCountsRef.current[idx] ?? 0) + 1;
-            fastTransitionCountsRef.current[idx] =
-              (fastTransitionCountsRef.current[idx] ?? 0) + 1;
-          }
-
-          if (driftTestingRef.current) {
-            phantomCountsRef.current[idx] = (phantomCountsRef.current[idx] ?? 0) + 1;
-          }
-        }
-      } else if (prev) {
-        lastReleaseTimeRef.current[idx] = nowPerf;
-      }
-      prevPressedRef.current[idx] = btn.pressed;
-    });
-
-    if (pressedHistoryRef.current.size !== testedCount) {
-      setTestedCount(pressedHistoryRef.current.size);
-    }
-
-    if (activePad.buttons[6]) {
-      ltSamplesRef.current.push(activePad.buttons[6].value);
-      if (ltSamplesRef.current.length > 600) ltSamplesRef.current.shift();
-    }
-    if (activePad.buttons[7]) {
-      rtSamplesRef.current.push(activePad.buttons[7].value);
-      if (rtSamplesRef.current.length > 600) rtSamplesRef.current.shift();
-    }
-
-    const lx = activePad.axes[0] ?? 0;
-    const ly = activePad.axes[1] ?? 0;
-    const rx = activePad.axes[2] ?? 0;
-    const ry = activePad.axes[3] ?? 0;
-
-    if (driftTestingRef.current) {
-      driftLeftSamplesRef.current.push({ x: lx, y: ly, t: nowPerf });
-      driftRightSamplesRef.current.push({ x: rx, y: ry, t: nowPerf });
-    }
-
-    if (travelRecordingRef.current) {
-      travelLeftSamplesRef.current.push({ x: lx, y: ly, t: nowPerf });
-      travelRightSamplesRef.current.push({ x: rx, y: ry, t: nowPerf });
-      if (travelLeftSamplesRef.current.length % 4 === 0) {
-        setLeftTravel(evaluateStickTravel(travelLeftSamplesRef.current));
-        setRightTravel(evaluateStickTravel(travelRightSamplesRef.current));
-      }
-    }
-  }, [activePad, testedCount]);
-
-  const profile = useMemo<ControllerProfile | null>(() => {
-    if (!activePad) return null;
-    if (activePad.nativeDevice) {
-      const nd = activePad.nativeDevice;
-      const protocol: InputProtocol =
-        nd.protocol === 'XInput' || nd.protocol === 'DirectInput' || nd.protocol === 'HID'
-          ? nd.protocol
-          : 'HID';
-      return {
-        modelId: nd.modelId as ControllerModelId,
-        modelName: nd.modelName,
-        manufacturer: nd.manufacturer,
-        family: nd.family as ControllerFamily,
-        vendorId: nd.vendorId,
-        productId: nd.productId,
-        protocol,
-        protocolSource: 'windows-native',
-        capabilities: {
-          standardMapping: true,
-          analogTriggers: nd.modelId !== 'switch-pro',
-          rumble: nd.supportsRumble,
-          independentMotors: nd.supportsIndependentMotors,
-          batteryExposed: nd.battery.available,
-          gyroExposed: false,
-          touchpadExposed: false,
-        },
-      };
-    }
-
-    return identifyControllerProfile({
-      id: activePad.id,
-      mapping: activePad.mapping,
-      buttonsCount: activePad.buttons.length,
-      axesCount: activePad.axes.length,
-      hasVibrationActuator: activePad.hasVibration,
-    });
-  }, [activePad]);
-
-  const leftTriggerEval = useMemo(
-    () => (ltSamplesRef.current.length > 0 ? evaluateTriggerChannel(ltSamplesRef.current) : null),
-    [activePad?.timestamp]
-  );
-  const rightTriggerEval = useMemo(
-    () => (rtSamplesRef.current.length > 0 ? evaluateTriggerChannel(rtSamplesRef.current) : null),
-    [activePad?.timestamp]
-  );
-
-  const buttonDiagnostics = useMemo(() => {
-    if (!activePad) return null;
-    return evaluateButtonDiagnostics({
-      restingValues: restingValuesRef.current,
-      pressedHistory: pressedHistoryRef.current,
-      chatterCounts: chatterCountsRef.current,
-      pressCounts: pressCountsRef.current,
-      lastPressedMs: lastPressedMsRef.current,
-      lastResponseMs: lastResponseMsRef.current,
-      doubleTriggerCounts: doubleTriggerCountsRef.current,
-      fastTransitionCounts: fastTransitionCountsRef.current,
-      phantomCounts: phantomCountsRef.current,
-      totalCount: activePad.buttons.length,
-    });
-  }, [activePad, testedCount, activePad?.timestamp]);
-
-  const pollingStats = useMemo(
-    () =>
-      evaluatePollingStability({
-        intervalsMs: intervalsRef.current,
-        uiDeliveryDelaysMs: uiDelaysRef.current,
-        droppedPackets: droppedPacketsRef.current,
-        spikeTimestampsMs: spikeTsRef.current,
-      }),
-    [activePad?.timestamp]
-  );
-
-  const liveCondition = useMemo(() => {
-    if (!profile) return null;
-    return computeConditionScore({
-      profile,
-      leftStickDrift: leftDrift,
-      rightStickDrift: rightDrift,
-      leftStickTravel: leftTravel,
-      rightStickTravel: rightTravel,
-      leftTrigger: leftTriggerEval,
-      rightTrigger: rightTriggerEval,
-      buttons: buttonDiagnostics,
-      polling: pollingStats,
-      vibration: {
-        ...hapticStatus,
-        supported: profile.capabilities.rumble,
-        independentMotors: profile.capabilities.independentMotors,
-      },
-      battery: activePad?.nativeDevice?.battery ?? null,
+  // Diagnostics snapshot computed from the isolated session for the active controller
+  const snapshot = useMemo(() => {
+    if (!activePad || !activeProfile || !activeSession) return null;
+    return manager.getDiagnosticsSnapshot(
+      activeSession.associationKey,
+      activePad,
+      activeProfile,
       connectivity,
-    });
-  }, [
-    profile,
-    leftDrift,
-    rightDrift,
-    leftTravel,
-    rightTravel,
-    leftTriggerEval,
-    rightTriggerEval,
-    buttonDiagnostics,
-    pollingStats,
-    hapticStatus,
-    activePad?.nativeDevice?.battery,
-    connectivity,
-  ]);
+      frequencyMetrics.nativeEngineHz,
+      language
+    );
+  }, [activePad, activeProfile, activeSession, connectivity, frequencyMetrics.nativeEngineHz, language, manager]);
 
-  const liveFindings = useMemo(
-    () =>
-      correlateFaults({
-        leftStickDrift: leftDrift,
-        rightStickDrift: rightDrift,
-        leftStickTravel: leftTravel,
-        rightStickTravel: rightTravel,
-        leftTrigger: leftTriggerEval,
-        rightTrigger: rightTriggerEval,
-        buttons: buttonDiagnostics,
-        polling: pollingStats,
-        connectivity,
-        language,
-      }),
-    [
-      leftDrift,
-      rightDrift,
-      leftTravel,
-      rightTravel,
-      leftTriggerEval,
-      rightTriggerEval,
-      buttonDiagnostics,
-      pollingStats,
+  const liveFindings = useMemo(() => {
+    if (!activePad || !activeProfile || !activeSession || !snapshot) return [];
+    return correlateFaults({
+      leftStickDrift: activeSession.leftDrift,
+      rightStickDrift: activeSession.rightDrift,
+      leftStickTravel: activeSession.leftTravel,
+      rightStickTravel: activeSession.rightTravel,
+      leftTrigger: snapshot.leftTrigger,
+      rightTrigger: snapshot.rightTrigger,
+      buttons: snapshot.buttons,
+      polling: snapshot.polling,
       connectivity,
       language,
-    ]
+    });
+  }, [activePad, activeProfile, activeSession, snapshot, connectivity, language]);
+
+  const historyList = useMemo(() => {
+    if (!activePad) return [];
+    return loadControllerReportHistory(activePad.id);
+  }, [activePad, savedReports]);
+
+  const lastSavedForPad = historyList[0] ?? null;
+
+  const runDriftTest = useCallback(
+    (durationMs = 2000) => {
+      if (!activeSession) return;
+      clearTimers();
+      manager.startTest(activeSession.associationKey, 'drift');
+      forceSessionTick((n) => n + 1);
+
+      driftTimerRef.current = window.setTimeout(() => {
+        const res = manager.finishDriftTest(activeSession.associationKey);
+        if (res.left && res.right) {
+          setLeftCal((prev) => ({
+            ...prev,
+            centerX: res.left!.lastX,
+            centerY: res.left!.lastY,
+            deadzonePct: res.left!.recommendedDeadzonePct,
+          }));
+          setRightCal((prev) => ({
+            ...prev,
+            centerX: res.right!.lastX,
+            centerY: res.right!.lastY,
+            deadzonePct: res.right!.recommendedDeadzonePct,
+          }));
+        }
+        driftTimerRef.current = null;
+        forceSessionTick((n) => n + 1);
+      }, durationMs);
+    },
+    [activeSession, clearTimers, manager]
   );
 
-  const historyList = useMemo(
-    () => (activePad ? loadControllerReportHistory(activePad.id) : []),
-    [activePad?.id, savedReports]
-  );
-
-  const lastSavedForPad = activePad ? savedReports[activePad.id] ?? null : null;
-
-  const runDriftTest = (durationMs = 2000) => {
-    if (!activePad || driftTesting) return;
-    driftLeftSamplesRef.current = [];
-    driftRightSamplesRef.current = [];
-    setDriftTesting(true);
-    window.setTimeout(() => {
-      setDriftTesting(false);
-      const l = evaluateStickDrift(driftLeftSamplesRef.current);
-      const r = evaluateStickDrift(driftRightSamplesRef.current);
-      setLeftDrift(l);
-      setRightDrift(r);
-      setLeftCal((prev) => ({
-        ...prev,
-        centerX: l.lastX,
-        centerY: l.lastY,
-        deadzonePct: l.recommendedDeadzonePct,
-      }));
-      setRightCal((prev) => ({
-        ...prev,
-        centerX: r.lastX,
-        centerY: r.lastY,
-        deadzonePct: r.recommendedDeadzonePct,
-      }));
-    }, durationMs);
-  };
-
-  const toggleTravelTest = () => {
-    if (!activePad) return;
-    if (travelRecording) {
-      setTravelRecording(false);
-      setLeftTravel(evaluateStickTravel(travelLeftSamplesRef.current));
-      setRightTravel(evaluateStickTravel(travelRightSamplesRef.current));
+  const toggleTravelTest = useCallback(() => {
+    if (!activeSession) return;
+    if (activeSession.activeTestKind === 'travel') {
+      manager.finishTravelTest(activeSession.associationKey);
     } else {
-      travelLeftSamplesRef.current = [];
-      travelRightSamplesRef.current = [];
-      setLeftTravel(null);
-      setRightTravel(null);
-      setTravelRecording(true);
+      clearTimers();
+      manager.startTest(activeSession.associationKey, 'travel');
     }
-  };
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, clearTimers, manager]);
+
+  const startGuidedQuickTest = useCallback(() => {
+    if (!activeSession) return;
+    clearTimers();
+    manager.startTest(activeSession.associationKey, 'quick');
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, clearTimers, manager]);
+
+  const cancelActiveTest = useCallback(() => {
+    if (!activeSession) return;
+    clearTimers();
+    manager.cancelActiveTest(activeSession.associationKey);
+    setSuiteProgressPct(0);
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, clearTimers, manager]);
+
+  const finishGuidedDrift = useCallback(() => {
+    if (!activeSession) return;
+    manager.finishDriftTest(activeSession.associationKey);
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, manager]);
+
+  const startGuidedTravel = useCallback(() => {
+    if (!activeSession) return;
+    manager.startTest(activeSession.associationKey, 'travel');
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, manager]);
+
+  const finishGuidedTravel = useCallback(() => {
+    if (!activeSession) return;
+    manager.finishTravelTest(activeSession.associationKey);
+    forceSessionTick((n) => n + 1);
+  }, [activeSession, manager]);
+
+  const startAutomatedSuite = useCallback(
+    (mode: 'quick' | 'suite') => {
+      if (!activeSession || activeSession.activeTestKind !== 'none') return;
+      clearTimers();
+      const totalSec = mode === 'quick' ? 5 : suiteDurationSec;
+      const key = activeSession.associationKey;
+      manager.startTest(key, mode);
+      setSuiteProgressPct(0);
+      forceSessionTick((n) => n + 1);
+
+      const startedAt = Date.now();
+      suiteTimerRef.current = window.setInterval(() => {
+        const current = manager.getSession(key);
+        if (!current || current.activeTestKind !== mode) {
+          clearTimers();
+          setSuiteProgressPct(0);
+          return;
+        }
+        const elapsedSec = (Date.now() - startedAt) / 1000;
+        setSuiteProgressPct(Math.min(100, Math.round((elapsedSec / totalSec) * 100)));
+        if (elapsedSec >= totalSec) {
+          clearTimers();
+          manager.finishDriftTest(key);
+          setSuiteProgressPct(100);
+          forceSessionTick((n) => n + 1);
+        }
+      }, 120);
+    },
+    [activeSession, clearTimers, manager, suiteDurationSec]
+  );
 
   const runVibrationTest = async (mode: 'dual' | 'left' | 'right') => {
-    if (!activePad || !profile) return;
+    if (!activePad || !activeProfile || !activeSession) return;
     const scale = Math.max(0.1, Math.min(1, vibIntensityPct / 100));
     const strong = mode === 'right' ? 0 : scale;
     const weak = mode === 'left' ? 0 : scale;
 
     if (activePad.nativeDevice && platform.vibrateNativeController) {
       try {
-        const res = await platform.vibrateNativeController(
-          activePad.nativeDevice.id,
-          strong,
-          weak,
-          280
-        );
-        setHapticStatus((prev) => ({
-          supported: profile.capabilities.rumble,
-          independentMotors: profile.capabilities.independentMotors,
+        const res = await platform.vibrateNativeController(activePad.nativeDevice.id, strong, weak, 280);
+        activeSession.vibration = {
+          supported: activeProfile.capabilities.rumble,
+          independentMotors: activeProfile.capabilities.independentMotors,
           tested: true,
           passed: res.sent,
           commandLatencyMs: res.commandLatencyMs,
-          leftMotorTested: prev.leftMotorTested || mode !== 'right',
-          rightMotorTested: prev.rightMotorTested || mode !== 'left',
+          leftMotorTested: activeSession.vibration.leftMotorTested || mode !== 'right',
+          rightMotorTested: activeSession.vibration.rightMotorTested || mode !== 'left',
           note: `${res.note} (${res.commandLatencyMs} ms)`,
-        }));
+        };
       } catch (err) {
-        setHapticStatus((prev) => ({
-          ...prev,
-          supported: profile.capabilities.rumble,
-          independentMotors: profile.capabilities.independentMotors,
+        activeSession.vibration = {
+          ...activeSession.vibration,
+          supported: activeProfile.capabilities.rumble,
+          independentMotors: activeProfile.capabilities.independentMotors,
           tested: true,
           passed: false,
           note: err instanceof Error ? err.message : String(err),
-        }));
+        };
       }
+      forceSessionTick((n) => n + 1);
       return;
     }
 
@@ -821,15 +389,17 @@ export function ControllerLabView({
         : undefined;
     const actuator = rawPad?.vibrationActuator;
     if (!actuator) {
-      setHapticStatus((prev) => ({
-        ...prev,
+      activeSession.vibration = {
+        ...activeSession.vibration,
         supported: false,
         tested: true,
         passed: false,
         note: labels.vibrationUnavailable,
-      }));
+      };
+      forceSessionTick((n) => n + 1);
       return;
     }
+
     try {
       const t0 = performance.now();
       await actuator.playEffect('dual-rumble', {
@@ -838,108 +408,35 @@ export function ControllerLabView({
         weakMagnitude: weak,
       });
       const lat = Number((performance.now() - t0).toFixed(2));
-      setHapticStatus((prev) => ({
+      activeSession.vibration = {
         supported: true,
         independentMotors: false,
         tested: true,
         passed: true,
         commandLatencyMs: lat,
-        leftMotorTested: prev.leftMotorTested || mode !== 'right',
-        rightMotorTested: prev.rightMotorTested || mode !== 'left',
+        leftMotorTested: activeSession.vibration.leftMotorTested || mode !== 'right',
+        rightMotorTested: activeSession.vibration.rightMotorTested || mode !== 'left',
         note: es
           ? `Comando aceptado por Gamepad API (${lat} ms). Verifica vibración física.`
           : `Command accepted by Gamepad API (${lat} ms). Verify physical motor.`,
-      }));
+      };
     } catch {
-      setHapticStatus((prev) => ({
-        ...prev,
+      activeSession.vibration = {
+        ...activeSession.vibration,
         supported: true,
         tested: true,
         passed: false,
-        note: es
-          ? 'El controlador rechazó la prueba de vibración.'
-          : 'Controller rejected the vibration effect.',
-      }));
+        note: es ? 'El controlador rechazó la prueba de vibración.' : 'Controller rejected the vibration effect.',
+      };
     }
-  };
-
-  const startAutomatedSuite = (mode: 'quick' | 'full' | 'stability') => {
-    if (!activePad || suiteRunning) return;
-    const totalSec = mode === 'quick' ? 5 : suiteDurationSec;
-    suiteCancelRef.current = false;
-    setSuiteRunning(mode);
-    setSuiteProgressPct(0);
-
-    // Start drift sampling during the initial window
-    driftLeftSamplesRef.current = [];
-    driftRightSamplesRef.current = [];
-    setDriftTesting(true);
-
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      if (suiteCancelRef.current) {
-        window.clearInterval(timer);
-        setDriftTesting(false);
-        setSuiteRunning(null);
-        setSuiteProgressPct(0);
-        return;
-      }
-      const elapsedSec = (Date.now() - startedAt) / 1000;
-      const pct = Math.min(100, Math.round((elapsedSec / totalSec) * 100));
-      setSuiteProgressPct(pct);
-
-      if (elapsedSec >= totalSec) {
-        window.clearInterval(timer);
-        setDriftTesting(false);
-        setLeftDrift(evaluateStickDrift(driftLeftSamplesRef.current));
-        setRightDrift(evaluateStickDrift(driftRightSamplesRef.current));
-        setSuiteRunning(null);
-      }
-    }, 120);
-  };
-
-  const cancelAutomatedSuite = () => {
-    suiteCancelRef.current = true;
+    forceSessionTick((n) => n + 1);
   };
 
   const generateReport = () => {
-    if (!activePad || !profile) return;
-    const durationSeconds = Math.max(
-      1,
-      Math.round((Date.now() - sessionStartRef.current) / 1000)
-    );
-    const report = buildDiagnosticReport({
-      controllerId: activePad.id,
-      profile,
-      durationSeconds,
-      sampleRateHz,
-      leftStickDrift: leftDrift,
-      rightStickDrift: rightDrift,
-      leftStickTravel: leftTravel,
-      rightStickTravel: rightTravel,
-      leftTrigger: leftTriggerEval,
-      rightTrigger: rightTriggerEval,
-      buttons: buttonDiagnostics,
-      polling: pollingStats,
-      vibration: {
-        ...hapticStatus,
-        supported: profile.capabilities.rumble,
-        independentMotors: profile.capabilities.independentMotors,
-        note:
-          hapticStatus.note ||
-          (profile.capabilities.rumble
-            ? es
-              ? 'Soportada (sin probar)'
-              : 'Supported (not tested)'
-            : labels.vibrationUnavailable),
-      },
-      battery: activePad.nativeDevice?.battery ?? null,
-      connectivity,
-      language,
-    });
-    setActiveReport(report);
-    setSavedReports(saveControllerReport(report));
-    setActiveTab('reports');
+    if (!snapshot) return;
+    setActiveReport(snapshot.report);
+    setSavedReports(saveControllerReport(snapshot.report));
+    setActiveSection('history');
   };
 
   const copyMarkdownReport = async () => {
@@ -973,41 +470,65 @@ export function ControllerLabView({
     return compareDiagnosticReports(prev, activeReport, language);
   }, [activeReport, compareReportId, historyList, language]);
 
+  const sections: { id: LabSectionId; label: string; icon: typeof Gamepad2 }[] = [
+    { id: 'detection', label: es ? '1. Detección' : '1. Detection', icon: Radio },
+    { id: 'live', label: es ? '2. Test en vivo' : '2. Live Test', icon: Gamepad2 },
+    { id: 'diagnostics', label: es ? '3. Diagnóstico' : '3. Diagnostics', icon: Activity },
+    { id: 'calibration', label: es ? '4. Calibración' : '4. Calibration', icon: Crosshair },
+    { id: 'autopsy', label: es ? '5. Autopsia pro' : '5. Pro Autopsy', icon: HeartPulse },
+    {
+      id: 'history',
+      label: es ? `6. Historial (${liveFindings.length})` : `6. History (${liveFindings.length})`,
+      icon: History,
+    },
+  ];
+
+  const liveCondition = snapshot?.report.condition ?? null;
+  const testedButtonsCount = activeSession?.pressedHistory.size ?? 0;
+
   return (
     <div className="evo-view-enter">
       <div className="mx-auto max-w-[1960px] space-y-6 px-4 pt-6 pb-14 sm:px-6 lg:px-10 2xl:px-14">
         <ConsolePageHeader
           kicker="EVO CONTROLLER LAB / HARDWARE DIAGNOSTICS"
           title={labels.title}
-          subtitle={
-            es
-              ? 'Centro de diagnóstico hardware en tiempo real: detección nativa Windows (SetupAPI, HID, XInput, DsHidMini), calibración, análisis temporal, correlación de fallas e informes.'
-              : 'Real-time hardware diagnostic center: native Windows detection, calibration, polling stability, fault correlation, and technical reporting.'
-          }
+          subtitle={labels.subtitle}
           actions={
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <ConsoleButton
                 variant="secondary"
                 size="sm"
-                onClick={() => void handleScanDevices()}
+                onClick={() => void scanDevices(es)}
                 disabled={scanning}
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                {es ? 'Escanear dispositivos' : 'Scan devices'}
+                <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {scanning
+                  ? es
+                    ? 'Escaneando…'
+                    : 'Scanning…'
+                  : es
+                    ? 'Escanear dispositivos'
+                    : 'Scan devices'}
               </ConsoleButton>
-              {activePad && (
+              {activePad && activeSession && (
                 <>
-                  <span className="font-mono-tabular inline-flex items-center gap-2 rounded-full bg-[#087EFF]/16 px-3.5 py-2 text-xs font-bold text-[#60B4FF] ring-1 ring-inset ring-[#087EFF]/35">
+                  <span
+                    title={frequencyMetrics.note}
+                    className="font-mono-tabular inline-flex items-center gap-2 rounded-full bg-[#087EFF]/16 px-3.5 py-2 text-xs font-bold text-[#60B4FF] ring-1 ring-inset ring-[#087EFF]/35"
+                  >
                     <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                    {sampleRateHz ? `${sampleRateHz} Hz` : 'LIVE'}
+                    {frequencyMetrics.nativeEngineHz
+                      ? `NAT ${frequencyMetrics.nativeEngineHz} Hz`
+                      : `UI ${frequencyMetrics.uiRenderHz ?? '—'} Hz`}
                   </span>
                   <ConsoleButton
                     variant="secondary"
                     size="sm"
-                    onClick={() => resetControllerSession(activePad.buttons)}
+                    onClick={() => {
+                      clearTimers();
+                      if (activeProfile) manager.resetSession(activePad, activeProfile);
+                      forceSessionTick((n) => n + 1);
+                    }}
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     {es ? 'Reiniciar' : 'Reset'}
@@ -1028,6 +549,7 @@ export function ControllerLabView({
           }
         />
 
+        {/* EXCLUSIVE INPUT CAPTURE BANNER */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5D400]/30 bg-[#F5D400]/[0.07] px-4 py-2.5 text-xs">
           <span className="font-mono-tabular font-bold text-[#F5D400]">
             {es
@@ -1074,12 +596,9 @@ export function ControllerLabView({
           </section>
         )}
 
-        {!activePad || !profile || !liveCondition ? (
+        {!activePad || !activeProfile || !activeSession || !snapshot || !liveCondition ? (
           <section className="evo-panel-strong relative overflow-hidden rounded-[32px] p-8 sm:p-12">
-            <div
-              aria-hidden="true"
-              className="evo-telemetry-grid pointer-events-none absolute inset-0 opacity-50"
-            />
+            <div aria-hidden="true" className="evo-telemetry-grid pointer-events-none absolute inset-0 opacity-50" />
             <div className="relative z-10 mx-auto max-w-3xl text-center">
               <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[#F5D400]/12 text-[#F5D400] ring-1 ring-inset ring-[#F5D400]/35">
                 <Radio className="h-9 w-9" aria-hidden="true" />
@@ -1096,13 +615,10 @@ export function ControllerLabView({
                 <ConsoleButton
                   variant="primary"
                   size="lg"
-                  onClick={() => void handleScanDevices()}
+                  onClick={() => void scanDevices(es)}
                   disabled={scanning}
                 >
-                  <RefreshCw
-                    className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
+                  <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
                   {es ? 'Escanear dispositivos' : 'Scan devices'}
                 </ConsoleButton>
               </div>
@@ -1110,7 +626,7 @@ export function ControllerLabView({
           </section>
         ) : (
           <>
-            {/* DIAGNOSTIC CENTER SUMMARY BAR */}
+            {/* DIAGNOSTIC CENTER SUMMARY BAR + 6-SECTION NAVIGATION */}
             <section className="evo-panel-strong rounded-[28px] p-5 sm:p-6">
               <div className="grid gap-5 xl:grid-cols-[1.2fr_0.8fr]">
                 <div className="flex flex-col justify-between gap-4">
@@ -1118,103 +634,66 @@ export function ControllerLabView({
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-full bg-[#087EFF]/16 px-3 py-1 text-[10px] font-bold tracking-[0.14em] text-[#60B4FF] uppercase">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#087EFF]" />
-                          {labels.connected}
+                          {activeProfile.protocol}
                         </span>
-                        <span className="font-mono-tabular rounded-full bg-[#F5D400]/16 px-3 py-1 text-[10px] font-bold tracking-[0.12em] text-[#F5D400]">
-                          {profile.protocol}
+                        <span className="font-mono-tabular rounded-full bg-white/[0.06] px-2.5 py-1 text-[10px] font-semibold text-[#D4D4D8]">
+                          {activeProfile.vendorId && activeProfile.productId
+                            ? `VID:${activeProfile.vendorId} PID:${activeProfile.productId}`
+                            : activePad.source === 'native'
+                              ? 'Windows Native'
+                              : 'Web Gamepad API'}
                         </span>
-                        {activePad.nativeDevice?.driverHint && (
-                          <span className="font-mono-tabular rounded-full bg-white/[0.08] px-3 py-1 text-[10px] font-semibold text-white">
-                            {activePad.nativeDevice.driverHint}
+                        {activeSession.activeTestKind !== 'none' && (
+                          <span className="font-mono-tabular rounded-full bg-[#F5D400]/18 px-2.5 py-1 text-[10px] font-bold text-[#F5D400]">
+                            {es ? 'SESIÓN AISLADA ACTIVA' : 'ISOLATED TEST ACTIVE'}
                           </span>
                         )}
                       </div>
-                      <h2 className="font-display mt-2.5 text-3xl leading-none font-extrabold tracking-wide text-white sm:text-4xl">
-                        {profile.modelName}
+                      <h2 className="font-display mt-2 text-3xl font-extrabold text-white">
+                        {activeProfile.modelName}
                       </h2>
-                      <p className="mt-1 text-xs text-[#A1A1AA]">
-                        {profile.manufacturer} · VID {profile.vendorId ?? 'N/D'} / PID{' '}
-                        {profile.productId ?? 'N/D'}
-                        {activePad.nativeDevice?.firmwareVersion
-                          ? ` · FW ${activePad.nativeDevice.firmwareVersion}`
-                          : ''}
+                      <p className="text-xs text-[#9CA3AF]">
+                        {activeProfile.manufacturer} · {activePad.id}
                       </p>
                     </div>
 
-                    {unifiedControllers.length > 1 && (
-                      <select
-                        value={activePad.key}
-                        onChange={(e) => setSelectedKey(e.target.value)}
-                        aria-label={es ? 'Mando seleccionado' : 'Selected controller'}
-                        className="evo-select h-10 rounded-xl border border-white/[0.1] bg-[#0B0D11] px-3 text-xs text-white"
-                      >
-                        {unifiedControllers.map((item, i) => (
-                          <option key={item.key} value={item.key}>
-                            #{i + 1} · {item.id}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <div className="rounded-2xl border border-white/[0.1] bg-[#0B0D11] px-4 py-3 text-right">
+                      <span className="font-mono-tabular block text-[10px] tracking-[0.16em] text-[#7E8594]">
+                        {es ? 'CONDICIÓN GENERAL' : 'CONDITION SCORE'}
+                      </span>
+                      <div className="flex items-baseline justify-end gap-2">
+                        <span className="font-display text-3xl font-extrabold text-[#F5D400]">
+                          {liveCondition.score}
+                        </span>
+                        <span className="font-mono-tabular text-xs font-bold text-[#A1A1AA]">/ 100</span>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Component Status Pills (Strict 6-State Honesty) */}
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                     {[
-                      { k: 'LS', s: liveCondition.componentStatuses.leftStick },
-                      { k: 'RS', s: liveCondition.componentStatuses.rightStick },
-                      { k: es ? 'Botones' : 'Buttons', s: liveCondition.componentStatuses.buttons },
-                      { k: 'L2/LT', s: liveCondition.componentStatuses.leftTrigger },
-                      { k: 'R2/RT', s: liveCondition.componentStatuses.rightTrigger },
-                      { k: 'Polling', s: liveCondition.componentStatuses.polling },
-                      { k: es ? 'Vibración' : 'Rumble', s: liveCondition.componentStatuses.vibration },
-                      { k: es ? 'Batería' : 'Battery', s: liveCondition.componentStatuses.battery },
-                    ].map((item) => {
-                      const meta = statusBadgeMeta(item.s, es);
+                      { name: 'LS', status: liveCondition.componentStatuses.leftStick },
+                      { name: 'RS', status: liveCondition.componentStatuses.rightStick },
+                      { name: es ? 'Botones' : 'Buttons', status: liveCondition.componentStatuses.buttons },
+                      { name: 'L2 / R2', status: liveCondition.componentStatuses.leftTrigger },
+                      { name: es ? 'Vibración' : 'Rumble', status: liveCondition.componentStatuses.vibration },
+                      { name: es ? 'Polling' : 'Polling', status: liveCondition.componentStatuses.polling },
+                    ].map((c) => {
+                      const meta = statusBadgeMeta(c.status, es);
                       return (
-                        <span
-                          key={item.k}
-                          className={`font-mono-tabular inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-bold ring-1 ring-inset ${meta.cls}`}
-                        >
-                          <span className="text-white/75">{item.k}:</span>
-                          <span>{meta.label}</span>
-                        </span>
+                        <div key={c.name} className="rounded-xl border border-white/[0.07] bg-[#0B0D11] px-3 py-2">
+                          <span className="font-mono-tabular block text-[10px] text-[#7E8594]">{c.name}</span>
+                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset ${meta.cls}`}>
+                            {meta.label}
+                          </span>
+                        </div>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Condition Score 0-100 + Battery + Last Diagnostic */}
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-4">
-                    <span className="font-mono-tabular block text-[10px] font-bold text-[#7E8594]">
-                      {es ? 'CONDICIÓN (0-100)' : 'CONDITION (0-100)'}
-                    </span>
-                    <div className="mt-1.5 flex items-baseline gap-2">
-                      <span
-                        className={`font-display text-4xl font-extrabold ${
-                          liveCondition.score >= 90
-                            ? 'text-emerald-400'
-                            : liveCondition.score >= 70
-                              ? 'text-[#F5D400]'
-                              : 'text-red-400'
-                        }`}
-                      >
-                        {liveCondition.score}
-                      </span>
-                      <span className="font-mono-tabular text-sm font-bold text-[#A1A1AA]">
-                        ({liveCondition.grade})
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[10px] text-[#7E8594]">
-                      {liveFindings.length > 0
-                        ? `${liveFindings.length} ${es ? 'alerta(s)' : 'alert(s)'}`
-                        : es
-                          ? 'Sin fallas detectadas'
-                          : 'No faults detected'}
-                    </p>
-                  </div>
-
+                {/* Battery, Alerts & Frequency Separation */}
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-4">
                     <span className="font-mono-tabular flex items-center gap-1.5 text-[10px] font-bold text-[#7E8594]">
                       <Battery className="h-3.5 w-3.5 text-[#087EFF]" aria-hidden="true" />
@@ -1233,24 +712,26 @@ export function ControllerLabView({
                     </p>
                     <p className="mt-1 text-[10px] leading-snug text-[#7E8594]">
                       {activePad.nativeDevice?.battery.note ??
-                        (es
-                          ? 'Batería no disponible mediante este protocolo.'
-                          : 'Battery unavailable via this protocol.')}
+                        (es ? 'Batería no disponible mediante este protocolo.' : 'Battery unavailable via this protocol.')}
                     </p>
                   </div>
 
                   <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-4">
                     <span className="font-mono-tabular block text-[10px] font-bold text-[#7E8594]">
-                      {es ? 'CONTROLES / ÚLTIMO' : 'CONTROLS / LAST'}
+                      {es ? 'FRECUENCIA Y CONTROLES' : 'RATE & CONTROLS'}
                     </span>
-                    <p className="font-mono-tabular mt-2 text-sm font-bold text-[#F5D400]">
-                      {testedCount}/{activePad.buttons.length} btn · {activePad.axes.length} ej
+                    <p className="font-mono-tabular mt-2 text-xs font-bold text-[#F5D400]">
+                      {testedButtonsCount}/{activePad.buttons.length} btn · {activePad.axes.length} ej
+                    </p>
+                    <p className="font-mono-tabular mt-1 text-[10px] text-[#60B4FF]">
+                      {es ? 'Motor nativo:' : 'Native engine:'}{' '}
+                      {frequencyMetrics.nativeEngineHz ? `${frequencyMetrics.nativeEngineHz} Hz` : 'N/D'} ·{' '}
+                      {es ? 'Render UI:' : 'UI render:'}{' '}
+                      {frequencyMetrics.uiRenderHz ? `${frequencyMetrics.uiRenderHz} Hz` : 'N/D'}
                     </p>
                     <p className="mt-1 text-[10px] text-[#7E8594]">
                       {lastSavedForPad
-                        ? `${lastSavedForPad.condition.score}/100 · ${new Date(
-                            lastSavedForPad.measuredAtIso
-                          ).toLocaleTimeString()}`
+                        ? `${lastSavedForPad.condition.score}/100 · ${new Date(lastSavedForPad.measuredAtIso).toLocaleTimeString()}`
                         : es
                           ? 'Sin historial previo'
                           : 'No prior report'}
@@ -1259,54 +740,16 @@ export function ControllerLabView({
                 </div>
               </div>
 
-              {/* Navigation Tabs inside Controller Lab */}
+              {/* 6-SECTION NAVIGATION */}
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/[0.08] pt-4">
-                {[
-                  {
-                    id: 'overview' as LabTabId,
-                    label: es ? 'Visualizador y Botones' : 'Visualizer & Buttons',
-                    icon: Gamepad2,
-                  },
-                  {
-                    id: 'studio' as LabTabId,
-                    label: es ? 'Precision Studio XY' : 'Precision Studio XY',
-                    icon: Crosshair,
-                  },
-                  {
-                    id: 'innovation' as LabTabId,
-                    label: es ? 'Autopsia & DNA' : 'Autopsy & DNA',
-                    icon: HeartPulse,
-                  },
-                  {
-                    id: 'sticks' as LabTabId,
-                    label: es ? 'Sticks y Drift' : 'Sticks & Drift',
-                    icon: Sliders,
-                  },
-                  {
-                    id: 'telemetry' as LabTabId,
-                    label: es ? 'Gatillos, Polling y Vibración' : 'Triggers, Polling & Rumble',
-                    icon: Activity,
-                  },
-                  {
-                    id: 'suite' as LabTabId,
-                    label: es ? 'Laboratorio de Pruebas' : 'Automated Test Suite',
-                    icon: Timer,
-                  },
-                  {
-                    id: 'reports' as LabTabId,
-                    label: es
-                      ? `Fallas e Informes (${liveFindings.length})`
-                      : `Faults & Reports (${liveFindings.length})`,
-                    icon: Wrench,
-                  },
-                ].map((tab) => {
+                {sections.map((tab) => {
                   const Icon = tab.icon;
-                  const active = activeTab === tab.id;
+                  const active = activeSection === tab.id;
                   return (
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => setActiveSection(tab.id)}
                       className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition-all ${
                         active
                           ? 'bg-[#F5D400] text-[#050607]'
@@ -1321,17 +764,117 @@ export function ControllerLabView({
               </div>
             </section>
 
-            {/* TAB 1: AAA 4-ZONE LABORATORY (LEFT DEVICES, CENTER VISUALIZER, RIGHT TELEMETRY, BOTTOM DIAGNOSTICS) */}
-            {activeTab === 'overview' && (
+            {/* SECTION 1: DETECCIÓN + CAPACIDADES REALES + PRUEBA RÁPIDA GUIADA */}
+            {activeSection === 'detection' && (
               <div className="space-y-6">
-                <section
-                  className={`grid gap-5 ${
-                    controllerExpanded
-                      ? 'grid-cols-1'
-                      : 'xl:grid-cols-[290px_1fr_340px]'
-                  }`}
-                >
-                  {/* LEFT SIDEBAR: CONNECTED DEVICES & MULTI-DEVICE SELECTOR */}
+                <ControllerGuidedQuickTest
+                  language={language}
+                  running={activeSession.activeTestKind === 'quick' || activeSession.activeTestKind === 'travel'}
+                  onStart={startGuidedQuickTest}
+                  onCancel={cancelActiveTest}
+                  onFinishDrift={finishGuidedDrift}
+                  onStartTravel={startGuidedTravel}
+                  onFinishTravel={finishGuidedTravel}
+                  leftDrift={activeSession.leftDrift}
+                  rightDrift={activeSession.rightDrift}
+                  leftTravel={activeSession.leftTravel}
+                  rightTravel={activeSession.rightTravel}
+                  leftTrigger={snapshot.leftTrigger}
+                  rightTrigger={snapshot.rightTrigger}
+                  buttons={snapshot.buttons}
+                />
+
+                <div className="grid gap-6 xl:grid-cols-2">
+                  {/* Connected devices */}
+                  <section className="evo-panel rounded-[28px] p-6 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-2xl font-bold text-white">
+                        {es ? 'Dispositivos Detectados' : 'Detected Devices'}
+                      </h3>
+                      <span className="font-mono-tabular rounded-full bg-[#087EFF]/16 px-3 py-1 text-[10px] font-bold text-[#60B4FF]">
+                        {unifiedControllers.length} {es ? 'ACTIVO(S)' : 'ACTIVE'}
+                      </span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {unifiedControllers.map((item) => {
+                        const isSelected = item.key === activePad.key;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => handleSelectDevice(item.key)}
+                            className={`w-full rounded-2xl border p-4 text-left transition-all ${
+                              isSelected
+                                ? 'border-[#F5D400] bg-[#F5D400]/[0.09]'
+                                : 'border-white/[0.08] bg-[#0B0D11] hover:border-white/[0.18]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-bold text-white">
+                                {item.nativeDevice?.modelName ?? item.id}
+                              </span>
+                              <span className="font-mono-tabular rounded-full bg-[#087EFF]/16 px-2.5 py-0.5 text-[10px] font-bold text-[#60B4FF]">
+                                {item.source === 'native' ? item.nativeDevice?.protocol ?? 'HID' : 'Gamepad API'}
+                              </span>
+                            </div>
+                            <p className="font-mono-tabular mt-1 truncate text-[10px] text-[#9CA3AF]">
+                              {item.nativeDevice
+                                ? `VID:${item.nativeDevice.vendorId} PID:${item.nativeDevice.productId} · ${item.nativeDevice.instanceId}`
+                                : item.id}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Per-model real capabilities matrix */}
+                  <section className="evo-panel rounded-[28px] p-6 space-y-4">
+                    <div>
+                      <h3 className="font-display text-2xl font-bold text-white">
+                        {es ? 'Capacidades Reales por Modelo' : 'Per-Model Real Capabilities'}
+                      </h3>
+                      <p className="text-xs text-[#A1A1AA]">
+                        {es
+                          ? 'Clasificación estricta según protocolo y hardware detectado.'
+                          : 'Strict classification based on detected protocol and hardware.'}
+                      </p>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {(
+                        [
+                          [es ? 'Sticks analógicos' : 'Analog sticks', snapshot.capabilities.analogSticks],
+                          [es ? 'Gatillos analógicos' : 'Analog triggers', snapshot.capabilities.analogTriggers],
+                          [es ? 'Cruceta (D-Pad)' : 'D-Pad', snapshot.capabilities.dpad],
+                          [es ? 'Botones frontales' : 'Face buttons', snapshot.capabilities.faceButtons],
+                          [es ? 'Vibración' : 'Rumble', snapshot.capabilities.rumble],
+                          [es ? 'Motores independientes' : 'Independent motors', snapshot.capabilities.independentMotors],
+                          [es ? 'Clic Touchpad' : 'Touchpad click', snapshot.capabilities.touchpadClick],
+                          [es ? 'Coordenadas Touchpad' : 'Touchpad XY', snapshot.capabilities.touchpadCoordinates],
+                          [es ? 'Giroscopio / Acelerómetro' : 'Gyro / Accelerometer', snapshot.capabilities.gyroAccel],
+                          [es ? 'Batería' : 'Battery', snapshot.capabilities.battery],
+                        ] as [string, CapabilityAvailability][]
+                      ).map(([label, cap]) => {
+                        const meta = capabilityMeta(cap, es);
+                        return (
+                          <div key={label} className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0B0D11] px-3 py-2">
+                            <span className="text-xs font-semibold text-white">{label}</span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset ${meta.cls}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </div>
+              </div>
+            )}
+
+            {/* SECTION 2: TEST EN VIVO (4-ZONE AAA LABORATORY) */}
+            {activeSection === 'live' && (
+              <div className="space-y-6">
+                <section className={`grid gap-5 ${controllerExpanded ? 'grid-cols-1' : 'xl:grid-cols-[290px_1fr_340px]'}`}>
                   {!controllerExpanded && (
                     <aside className="evo-panel rounded-[28px] p-5 space-y-4">
                       <div className="flex items-center justify-between">
@@ -1361,94 +904,126 @@ export function ControllerLabView({
                             <button
                               key={item.key}
                               type="button"
-                              onClick={() => setSelectedKey(item.key)}
+                              onClick={() => handleSelectDevice(item.key)}
                               className={`w-full rounded-2xl border p-3.5 text-left transition-all ${
                                 isSelected
-                                  ? 'border-[#F5D400] bg-[#F5D400]/[0.09] shadow-[0_8px_24px_rgba(245,212,0,0.12)]'
-                                  : 'border-white/[0.08] bg-[#0B0D11] hover:border-white/[0.2]'
+                                  ? 'border-[#F5D400] bg-[#F5D400]/[0.09] shadow-[0_0_24px_-12px_rgba(245,212,0,0.45)]'
+                                  : 'border-white/[0.08] bg-[#0B0D11] hover:border-white/[0.18]'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono-tabular text-[10px] font-bold text-[#087EFF]">
-                                  #{idx + 1} · {connBadge}
+                                <span className="text-xs font-bold text-white truncate">
+                                  {idx + 1}. {item.nativeDevice?.modelName ?? item.id}
                                 </span>
-                                {isSelected && (
-                                  <span className="h-2 w-2 rounded-full bg-[#F5D400]" />
-                                )}
+                                <span
+                                  className={`font-mono-tabular shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                                    isSelected
+                                      ? 'bg-[#F5D400] text-[#050607]'
+                                      : 'bg-[#087EFF]/16 text-[#60B4FF]'
+                                  }`}
+                                >
+                                  {connBadge}
+                                </span>
                               </div>
-                              <p className="mt-1 truncate text-xs font-bold text-white">
-                                {item.nativeDevice?.modelName ?? item.id}
-                              </p>
-                              <p className="font-mono-tabular mt-1 truncate text-[10px] text-[#7E8594]">
+                              <p className="font-mono-tabular mt-1.5 truncate text-[10px] text-[#7E8594]">
                                 {item.nativeDevice
-                                  ? `${item.nativeDevice.vendorId ?? 'N/D'}:${item.nativeDevice.productId ?? 'N/D'} · ${item.nativeDevice.protocol}`
-                                  : 'Web Gamepad API'}
+                                  ? `VID:${item.nativeDevice.vendorId} PID:${item.nativeDevice.productId}`
+                                  : item.id}
                               </p>
                             </button>
                           );
                         })}
                       </div>
 
-                      <div className="rounded-2xl border border-white/[0.06] bg-[#0B0D11] p-3 text-[11px] text-[#9CA3AF] space-y-1">
-                        <p className="font-mono-tabular text-[10px] font-bold text-white">
-                          {es ? 'SENSORES / INTERFAZ' : 'SENSORS / INTERFACE'}
-                        </p>
-                        <p>
-                          {es ? 'Vibración:' : 'Rumble:'}{' '}
-                          {profile.capabilities.rumble
-                            ? es
-                              ? 'Disponible'
-                              : 'Available'
-                            : es
-                              ? 'No expuesta'
-                              : 'Unavailable'}
-                        </p>
-                        <p>
-                          {es ? 'Giroscopio / Touch:' : 'Gyro / Touch:'}{' '}
-                          {es ? 'No expuesto en este canal' : 'Not exposed on this channel'}
-                        </p>
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-3.5 space-y-2 text-[11px]">
+                        <div className="flex justify-between">
+                          <span className="text-[#7E8594]">{es ? 'Modelo' : 'Model'}</span>
+                          <span className="font-bold text-white">{activeProfile.modelName}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#7E8594]">{es ? 'Protocolo' : 'Protocol'}</span>
+                          <span className="font-mono-tabular font-bold text-[#087EFF]">{activeProfile.protocol}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#7E8594]">{es ? 'Motor nativo' : 'Native engine'}</span>
+                          <span className="font-mono-tabular text-white">
+                            {frequencyMetrics.nativeEngineHz ? `${frequencyMetrics.nativeEngineHz} Hz` : 'N/D'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#7E8594]">{es ? 'Render UI' : 'UI render'}</span>
+                          <span className="font-mono-tabular text-white">
+                            {frequencyMetrics.uiRenderHz ? `${frequencyMetrics.uiRenderHz} Hz` : 'N/D'}
+                          </span>
+                        </div>
                       </div>
                     </aside>
                   )}
 
-                  {/* CENTER STAGE: LARGE-SCALE MODEL-SPECIFIC INTERACTIVE RENDERER */}
-                  <div className="evo-panel-strong rounded-[28px] p-5 sm:p-6">
+                  <div className="min-w-0">
                     <ControllerVisualizer
-                      modelId={profile.modelId}
-                      modelName={profile.modelName}
-                      vendorId={profile.vendorId}
-                      productId={profile.productId}
-                      family={profile.family}
+                      modelId={activeProfile.modelId}
+                      modelName={activeProfile.modelName}
+                      vendorId={activeProfile.vendorId}
+                      productId={activeProfile.productId}
+                      family={activeProfile.family}
                       buttons={activePad.buttons}
                       axes={activePad.axes}
-                      deadzonePct={
-                        leftDrift?.recommendedDeadzonePct ??
-                        rightDrift?.recommendedDeadzonePct ??
-                        8
-                      }
-                      leftTravel={leftTravel}
-                      rightTravel={rightTravel}
+                      deadzonePct={leftCal.deadzonePct}
+                      leftTravel={activeSession.leftTravel}
+                      rightTravel={activeSession.rightTravel}
                       language={language}
                       expanded={controllerExpanded}
                       onToggleExpand={() => setControllerExpanded((v) => !v)}
                     />
                   </div>
 
-                  {/* RIGHT SIDEBAR: LIVE BUTTONS, TRIGGERS, POLLING & SENSORS */}
                   {!controllerExpanded && (
                     <aside className="evo-panel rounded-[28px] p-5 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center justify-between">
                         <h3 className="font-display text-xl font-bold text-white">
                           {es ? 'Telemetría en Vivo' : 'Live Telemetry'}
                         </h3>
-                        <span className="font-mono-tabular text-xs text-[#F5D400]">
-                          {testedCount}/{activePad.buttons.length}
+                        <span className="font-mono-tabular text-[11px] font-bold text-[#F5D400]">
+                          {testedButtonsCount}/{activePad.buttons.length}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl border border-white/[0.08] bg-[#0B0D11] p-3">
+                          <span className="font-mono-tabular block text-[9px] text-[#7E8594]">LS (X / Y)</span>
+                          <span className="font-mono-tabular mt-1 block text-xs font-bold text-white">
+                            {(activePad.axes[0] ?? 0).toFixed(3)} / {(activePad.axes[1] ?? 0).toFixed(3)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-white/[0.08] bg-[#0B0D11] p-3">
+                          <span className="font-mono-tabular block text-[9px] text-[#7E8594]">RS (X / Y)</span>
+                          <span className="font-mono-tabular mt-1 block text-xs font-bold text-white">
+                            {(activePad.axes[2] ?? 0).toFixed(3)} / {(activePad.axes[3] ?? 0).toFixed(3)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {[
+                          { label: activeProfile.family === 'nintendo' ? 'ZL' : 'L2 / LT', val: activePad.buttons[6]?.value ?? 0 },
+                          { label: activeProfile.family === 'nintendo' ? 'ZR' : 'R2 / RT', val: activePad.buttons[7]?.value ?? 0 },
+                        ].map((tr) => (
+                          <div key={tr.label} className="rounded-xl border border-white/[0.08] bg-[#0B0D11] px-3 py-2">
+                            <div className="flex justify-between font-mono-tabular text-[10px]">
+                              <span className="text-[#9CA3AF]">{tr.label}</span>
+                              <span className="font-bold text-[#F5D400]">{Math.round(tr.val * 100)}%</span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
+                              <div className="h-full bg-[#F5D400] transition-[width] duration-75" style={{ width: `${Math.round(tr.val * 100)}%` }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid max-h-[290px] grid-cols-2 gap-1.5 overflow-y-auto pr-1">
                         {activePad.buttons.map((button, index) => {
-                          const entry = buttonDiagnostics?.perButton[index];
+                          const entry = snapshot.buttons.perButton[index];
                           return (
                             <div
                               key={index}
@@ -1463,18 +1038,12 @@ export function ControllerLabView({
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
-                                <span className="truncate">
-                                  {buttonLabel(index, profile.family, profile.modelId, language)}
-                                </span>
-                                <span className="font-mono-tabular text-[9px]">
-                                  {Math.round(button.value * 100)}%
-                                </span>
+                                <span className="truncate">{buttonLabel(index, activeProfile.family, activeProfile.modelId, language)}</span>
+                                <span className="font-mono-tabular text-[9px]">{Math.round(button.value * 100)}%</span>
                               </div>
                               <div className="mt-1 flex items-center justify-between font-mono-tabular text-[9px] text-[#9CA3AF]">
                                 <span>#{entry?.pressCount ?? 0}x</span>
-                                <span>
-                                  {entry?.lastResponseMs ? `${entry.lastResponseMs}ms` : '—'}
-                                </span>
+                                <span>{entry?.lastResponseMs ? `${entry.lastResponseMs}ms` : '—'}</span>
                               </div>
                             </div>
                           );
@@ -1484,49 +1053,45 @@ export function ControllerLabView({
                   )}
                 </section>
 
-                {/* BOTTOM ZONE: QUICK DIAGNOSTICS SUMMARY (DRIFT, DEADZONE, JITTER, SYMMETRY, REPEATABILITY) */}
+                {/* BOTTOM ZONE: QUICK DIAGNOSTICS SUMMARY */}
                 <section className="evo-panel rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4">
                   <div className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-5">
                     <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
-                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
-                        DRIFT LS / RS
-                      </span>
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">DRIFT LS / RS</span>
                       <span className="font-mono-tabular text-xs font-bold text-white">
-                        {leftDrift ? leftDrift.maxOffset.toFixed(3) : '—'} /{' '}
-                        {rightDrift ? rightDrift.maxOffset.toFixed(3) : '—'}
+                        {activeSession.leftDrift ? activeSession.leftDrift.maxOffset.toFixed(3) : '—'} /{' '}
+                        {activeSession.rightDrift ? activeSession.rightDrift.maxOffset.toFixed(3) : '—'}
                       </span>
                     </div>
                     <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
-                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
-                        DEADZONE SUG.
-                      </span>
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">DEADZONE SUG.</span>
                       <span className="font-mono-tabular text-xs font-bold text-[#F5D400]">
-                        {leftDrift ? `${leftDrift.recommendedDeadzonePct}%` : '—'} /{' '}
-                        {rightDrift ? `${rightDrift.recommendedDeadzonePct}%` : '—'}
+                        {activeSession.leftDrift ? `${activeSession.leftDrift.recommendedDeadzonePct}%` : '—'} /{' '}
+                        {activeSession.rightDrift ? `${activeSession.rightDrift.recommendedDeadzonePct}%` : '—'}
                       </span>
                     </div>
                     <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
-                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
-                        MICRO-JITTER
-                      </span>
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">MICRO-JITTER</span>
                       <span className="font-mono-tabular text-xs font-bold text-white">
-                        {leftDrift ? `${leftDrift.jitterStdDev.toFixed(4)} σ` : '—'}
+                        {activeSession.leftDrift ? `${activeSession.leftDrift.jitterStdDev.toFixed(4)} σ` : '—'}
                       </span>
                     </div>
                     <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
-                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
-                        ASIMETRÍA X/Y
-                      </span>
+                      <span className="font-mono-tabular block text-[9px] text-[#7E8594]">ASIMETRÍA X/Y</span>
                       <span className="font-mono-tabular text-xs font-bold text-[#087EFF]">
-                        {leftTravel ? `${leftTravel.xyAsymmetryPct}%` : '—'}
+                        {activeSession.leftTravel ? `${activeSession.leftTravel.xyAsymmetryPct}%` : '—'}
                       </span>
                     </div>
-                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5">
+                    <div className="rounded-xl bg-[#0B0D11] px-3 py-2.5" title={frequencyMetrics.note}>
                       <span className="font-mono-tabular block text-[9px] text-[#7E8594]">
-                        POLLING REAL
+                        {frequencyMetrics.nativeEngineHz ? 'MOTOR NATIVO' : 'RENDER UI'}
                       </span>
                       <span className="font-mono-tabular text-xs font-bold text-white">
-                        {pollingStats.sampleCount > 0 ? `${pollingStats.effectiveHz} Hz` : sampleRateHz ? `${sampleRateHz} Hz` : '—'}
+                        {frequencyMetrics.nativeEngineHz
+                          ? `${frequencyMetrics.nativeEngineHz} Hz`
+                          : frequencyMetrics.uiRenderHz
+                            ? `${frequencyMetrics.uiRenderHz} Hz`
+                            : '—'}
                       </span>
                     </div>
                   </div>
@@ -1536,16 +1101,18 @@ export function ControllerLabView({
                       variant="primary"
                       size="sm"
                       onClick={() => runDriftTest(1800)}
-                      disabled={driftTesting}
+                      disabled={activeSession.activeTestKind === 'drift'}
                     >
                       <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      {driftTesting ? (es ? 'Midiendo…' : 'Sampling…') : es ? 'Medir Drift' : 'Measure Drift'}
+                      {activeSession.activeTestKind === 'drift'
+                        ? es
+                          ? 'Midiendo…'
+                          : 'Sampling…'
+                        : es
+                          ? 'Medir Drift'
+                          : 'Measure Drift'}
                     </ConsoleButton>
-                    <ConsoleButton
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setActiveTab('studio')}
-                    >
+                    <ConsoleButton variant="secondary" size="sm" onClick={() => setActiveSection('calibration')}>
                       <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
                       Precision Studio
                     </ConsoleButton>
@@ -1554,85 +1121,25 @@ export function ControllerLabView({
               </div>
             )}
 
-            {/* TAB 2: PRECISION CALIBRATION STUDIO */}
-            {activeTab === 'studio' && (
-              <PrecisionCalibrationStudio
-                profile={profile}
-                rawAxes={activePad.axes}
-                language={language}
-              />
-            )}
-
-            {/* TAB 3: INNOVATION & AUTOPSY */}
-            {activeTab === 'innovation' && (
-              <ControllerInnovationPanel
-                profile={profile}
-                nativeDevice={activePad.nativeDevice}
-                source={activePad.source}
-                axes={activePad.axes}
-                leftDrift={leftDrift}
-                rightDrift={rightDrift}
-                leftTravel={leftTravel}
-                rightTravel={rightTravel}
-                leftTrigger={leftTriggerEval}
-                rightTrigger={rightTriggerEval}
-                buttons={buttonDiagnostics}
-                polling={pollingStats}
-                intervalsMs={intervalsRef.current}
-                connectivity={connectivity}
-                report={buildDiagnosticReport({
-                  controllerId: activePad.id,
-                  profile,
-                  sampleRateHz,
-                  leftStickDrift: leftDrift,
-                  rightStickDrift: rightDrift,
-                  leftStickTravel: leftTravel,
-                  rightStickTravel: rightTravel,
-                  leftTrigger: leftTriggerEval,
-                  rightTrigger: rightTriggerEval,
-                  buttons: buttonDiagnostics,
-                  polling: pollingStats,
-                  vibration: {
-                    ...hapticStatus,
-                    supported: profile.capabilities.rumble,
-                    independentMotors: profile.capabilities.independentMotors,
-                    note: hapticStatus.note || labels.vibrationUnavailable,
-                  },
-                  battery: activePad.nativeDevice?.battery ?? null,
-                  connectivity,
-                  language,
-                })}
-                history={historyList}
-                language={language}
-                onRunQuickTest={() => startAutomatedSuite('quick')}
-                onCancelQuickTest={cancelAutomatedSuite}
-                quickTesting={Boolean(suiteRunning)}
-              />
-            )}
-
-            {/* TAB 3: ADVANCED STICKS & DRIFT */}
-            {activeTab === 'sticks' && (
+            {/* SECTION 3: DIAGNÓSTICO (STICKS, GATILLOS, POLLING, VIBRACIÓN, SUITE) */}
+            {activeSection === 'diagnostics' && (
               <section className="space-y-6">
                 <div className="evo-panel rounded-[28px] p-6 flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <h3 className="font-display text-2xl font-bold text-white">
-                      {es ? 'Pruebas Avanzadas de Sticks y Calibración' : 'Advanced Stick Diagnostics & Calibration'}
+                      {es ? 'Diagnóstico de Sticks, Gatillos y Estabilidad' : 'Stick, Trigger & Stability Diagnostics'}
                     </h3>
-                    <p className="text-xs text-[#A1A1AA]">
-                      {es
-                        ? 'La calibración ajusta la vista previa en EVO sin modificar los controladores de Windows.'
-                        : 'Calibration adjusts the EVO software preview without altering Windows drivers.'}
-                    </p>
+                    <p className="text-xs text-[#A1A1AA]">{frequencyMetrics.note}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <ConsoleButton
-                      variant={driftTesting ? 'secondary' : 'primary'}
+                      variant={activeSession.activeTestKind === 'drift' ? 'secondary' : 'primary'}
                       size="sm"
                       onClick={() => runDriftTest(2000)}
-                      disabled={driftTesting}
+                      disabled={activeSession.activeTestKind === 'drift'}
                     >
                       <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      {driftTesting
+                      {activeSession.activeTestKind === 'drift'
                         ? es
                           ? 'Midiendo reposo (2s)…'
                           : 'Sampling idle (2s)…'
@@ -1641,11 +1148,11 @@ export function ControllerLabView({
                           : 'Measure drift & jitter'}
                     </ConsoleButton>
                     <ConsoleButton
-                      variant={travelRecording ? 'danger' : 'secondary'}
+                      variant={activeSession.activeTestKind === 'travel' ? 'danger' : 'secondary'}
                       size="sm"
                       onClick={toggleTravelTest}
                     >
-                      {travelRecording ? (
+                      {activeSession.activeTestKind === 'travel' ? (
                         <>
                           <Square className="h-3.5 w-3.5" aria-hidden="true" />
                           {es ? 'Finalizar 360°' : 'Finish 360°'}
@@ -1663,9 +1170,9 @@ export function ControllerLabView({
                 <div className="grid gap-6 xl:grid-cols-2">
                   <StickCloudAndHistogram
                     title="STICK IZQUIERDO (LS)"
-                    samples={driftLeftSamplesRef.current}
-                    drift={leftDrift}
-                    travel={leftTravel}
+                    samples={activeSession.driftLeftSamples}
+                    drift={activeSession.leftDrift}
+                    travel={activeSession.leftTravel}
                     liveX={activePad.axes[0] ?? 0}
                     liveY={activePad.axes[1] ?? 0}
                     calibration={leftCal}
@@ -1673,32 +1180,27 @@ export function ControllerLabView({
                   />
                   <StickCloudAndHistogram
                     title="STICK DERECHO (RS)"
-                    samples={driftRightSamplesRef.current}
-                    drift={rightDrift}
-                    travel={rightTravel}
+                    samples={activeSession.driftRightSamples}
+                    drift={activeSession.rightDrift}
+                    travel={activeSession.rightTravel}
                     liveX={activePad.axes[2] ?? 0}
                     liveY={activePad.axes[3] ?? 0}
                     calibration={rightCal}
                     language={language}
                   />
                 </div>
-              </section>
-            )}
 
-            {/* TAB 3: TRIGGERS, POLLING STABILITY, CONNECTIVITY & VIBRATION */}
-            {activeTab === 'telemetry' && (
-              <section className="space-y-6">
                 <div className="grid gap-6 xl:grid-cols-2">
                   <TriggerLinearityChart
-                    leftSamples={ltSamplesRef.current}
-                    rightSamples={rtSamplesRef.current}
-                    leftEval={leftTriggerEval}
-                    rightEval={rightTriggerEval}
+                    leftSamples={activeSession.ltSamples}
+                    rightSamples={activeSession.rtSamples}
+                    leftEval={snapshot.leftTrigger}
+                    rightEval={snapshot.rightTrigger}
                     language={language}
                   />
                   <PollingTimelineChart
-                    intervals={intervalsRef.current}
-                    polling={pollingStats}
+                    intervals={activeSession.intervalsMs}
+                    polling={snapshot.polling}
                     language={language}
                   />
                 </div>
@@ -1712,16 +1214,14 @@ export function ControllerLabView({
                           {es ? 'Diagnóstico de Motores y Vibración' : 'Vibration & Motor Diagnostics'}
                         </h3>
                         <p className="text-xs text-[#A1A1AA]">
-                          {profile.capabilities.rumble
+                          {activeProfile.capabilities.rumble
                             ? es
-                              ? 'Motores independientes disponibles vía XInput.'
-                              : 'Independent motors available via XInput.'
+                              ? 'Motores disponibles vía protocolo activo.'
+                              : 'Motors available via active protocol.'
                             : labels.vibrationUnavailable}
                         </p>
                       </div>
-                      <span className="font-mono-tabular text-xs font-bold text-[#F5D400]">
-                        {vibIntensityPct}%
-                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#F5D400]">{vibIntensityPct}%</span>
                     </div>
 
                     <input
@@ -1735,27 +1235,15 @@ export function ControllerLabView({
                       className="evo-slider w-full"
                     />
 
-                    {profile.capabilities.rumble && (
+                    {activeProfile.capabilities.rumble && (
                       <div className="flex flex-wrap gap-2">
-                        <ConsoleButton
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void runVibrationTest('left')}
-                        >
+                        <ConsoleButton variant="secondary" size="sm" onClick={() => void runVibrationTest('left')}>
                           {es ? 'Motor Izquierdo (Fuerte)' : 'Left Motor (Strong)'}
                         </ConsoleButton>
-                        <ConsoleButton
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void runVibrationTest('right')}
-                        >
+                        <ConsoleButton variant="secondary" size="sm" onClick={() => void runVibrationTest('right')}>
                           {es ? 'Motor Derecho (Débil)' : 'Right Motor (Weak)'}
                         </ConsoleButton>
-                        <ConsoleButton
-                          variant="primary"
-                          size="sm"
-                          onClick={() => void runVibrationTest('dual')}
-                        >
+                        <ConsoleButton variant="primary" size="sm" onClick={() => void runVibrationTest('dual')}>
                           <Vibrate className="h-3.5 w-3.5" aria-hidden="true" />
                           {es ? 'Prueba Combinada' : 'Combined Test'}
                         </ConsoleButton>
@@ -1763,7 +1251,7 @@ export function ControllerLabView({
                     )}
 
                     <p className="rounded-xl bg-[#0B0D11] p-3 text-[11px] text-[#A1A1AA]">
-                      {hapticStatus.note ||
+                      {activeSession.vibration.note ||
                         (es
                           ? 'Advertencia: evita repetir pruebas máximas de forma continua para proteger los motores. EVO registra la aceptación del comando por Windows, no sensores físicos del motor.'
                           : 'Warning: avoid continuous max-intensity tests. EVO records Windows command acceptance, not physical motor sensors.')}
@@ -1777,9 +1265,7 @@ export function ControllerLabView({
                         {es ? 'Conectividad y Eventos Hardware' : 'Connectivity & Hardware Events'}
                       </h3>
                       <span className="font-mono-tabular text-xs text-[#087EFF]">
-                        {connectivity
-                          ? `Disc ${connectivity.disconnectCount} · Err ${connectivity.readErrors}`
-                          : 'N/D'}
+                        {connectivity ? `Disc ${connectivity.disconnectCount} · Err ${connectivity.readErrors}` : 'N/D'}
                       </span>
                     </div>
                     {activePad.nativeDevice && (
@@ -1801,10 +1287,7 @@ export function ControllerLabView({
                           .slice()
                           .reverse()
                           .map((ev, idx) => (
-                            <div
-                              key={idx}
-                              className="flex items-center justify-between rounded-lg bg-[#0B0D11] px-3 py-1.5"
-                            >
+                            <div key={idx} className="flex items-center justify-between rounded-lg bg-[#0B0D11] px-3 py-1.5">
                               <span className="text-[#E5E7EB]">{ev.detail}</span>
                               <span className="font-mono-tabular text-[10px] text-[#7E8594]">
                                 {new Date(ev.timestampMs).toLocaleTimeString()}
@@ -1813,109 +1296,128 @@ export function ControllerLabView({
                           ))
                       ) : (
                         <p className="text-xs text-[#7E8594]">
-                          {es
-                            ? 'Sin desconexiones ni errores HID/XInput registrados.'
-                            : 'No disconnects or HID/XInput errors logged.'}
+                          {es ? 'Sin desconexiones ni errores HID/XInput registrados.' : 'No disconnects or HID/XInput errors logged.'}
                         </p>
                       )}
                     </div>
                   </div>
                 </div>
+
+                {/* Automated Endurance Suite */}
+                <div className="evo-panel-strong rounded-[28px] p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="font-display text-2xl font-bold text-white">
+                        {es ? 'Pruebas Automáticas y Resistencia' : 'Automated & Endurance Suite'}
+                      </h3>
+                      <p className="text-xs text-[#A1A1AA]">
+                        {es
+                          ? 'Selecciona la duración y ejecuta pruebas cronometradas con cancelación segura.'
+                          : 'Choose duration and run timed diagnostics with safe cancellation.'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {[10, 30, 60].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setSuiteDurationSec(sec)}
+                          className={`font-mono-tabular rounded-full px-3 py-1.5 text-xs font-bold ${
+                            suiteDurationSec === sec ? 'bg-[#087EFF] text-[#050607]' : 'bg-white/[0.08] text-[#A1A1AA]'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <ConsoleButton
+                      variant="primary"
+                      size="md"
+                      disabled={activeSession.activeTestKind !== 'none'}
+                      onClick={() => startAutomatedSuite('quick')}
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      {es ? 'Test rápido (5s)' : 'Quick test (5s)'}
+                    </ConsoleButton>
+                    <ConsoleButton
+                      variant="secondary"
+                      size="md"
+                      disabled={activeSession.activeTestKind !== 'none'}
+                      onClick={() => startAutomatedSuite('suite')}
+                    >
+                      <Timer className="h-4 w-4" aria-hidden="true" />
+                      {es ? `Diagnóstico completo (${suiteDurationSec}s)` : `Full suite (${suiteDurationSec}s)`}
+                    </ConsoleButton>
+                  </div>
+
+                  {(activeSession.activeTestKind === 'quick' || activeSession.activeTestKind === 'suite') && (
+                    <div className="rounded-2xl border border-[#F5D400]/35 bg-[#F5D400]/10 p-4 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-bold text-white">
+                        <span>
+                          {es ? 'Ejecutando prueba:' : 'Running test:'} {activeSession.activeTestKind.toUpperCase()} ({suiteProgressPct}%)
+                        </span>
+                        <ConsoleButton variant="danger" size="sm" onClick={cancelActiveTest}>
+                          <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                          {es ? 'Cancelar' : 'Cancel'}
+                        </ConsoleButton>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-white/10">
+                        <div className="h-full bg-[#F5D400] transition-[width]" style={{ width: `${suiteProgressPct}%` }} />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 
-            {/* TAB 4: AUTOMATED TEST SUITE */}
-            {activeTab === 'suite' && (
-              <section className="evo-panel-strong rounded-[28px] p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h3 className="font-display text-2xl font-bold text-white">
-                      {es ? 'Laboratorio de Pruebas Automáticas y Resistencia' : 'Automated & Endurance Test Suite'}
-                    </h3>
-                    <p className="text-xs text-[#A1A1AA]">
-                      {es
-                        ? 'Selecciona la duración y ejecuta pruebas cronometradas con cancelación segura.'
-                        : 'Choose duration and run timed diagnostics with safe cancellation.'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {[10, 30, 60].map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => setSuiteDurationSec(sec)}
-                        className={`font-mono-tabular rounded-full px-3 py-1.5 text-xs font-bold ${
-                          suiteDurationSec === sec
-                            ? 'bg-[#087EFF] text-[#050607]'
-                            : 'bg-white/[0.08] text-[#A1A1AA]'
-                        }`}
-                      >
-                        {sec}s
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-3">
-                  <ConsoleButton
-                    variant="primary"
-                    size="md"
-                    disabled={Boolean(suiteRunning)}
-                    onClick={() => startAutomatedSuite('quick')}
-                  >
-                    <Play className="h-4 w-4" aria-hidden="true" />
-                    {es ? 'Test rápido (5s)' : 'Quick test (5s)'}
-                  </ConsoleButton>
-                  <ConsoleButton
-                    variant="secondary"
-                    size="md"
-                    disabled={Boolean(suiteRunning)}
-                    onClick={() => startAutomatedSuite('full')}
-                  >
-                    <Timer className="h-4 w-4" aria-hidden="true" />
-                    {es ? `Diagnóstico completo (${suiteDurationSec}s)` : `Full suite (${suiteDurationSec}s)`}
-                  </ConsoleButton>
-                  <ConsoleButton
-                    variant="secondary"
-                    size="md"
-                    disabled={Boolean(suiteRunning)}
-                    onClick={() => startAutomatedSuite('stability')}
-                  >
-                    <Activity className="h-4 w-4" aria-hidden="true" />
-                    {es ? `Prueba prolongada (${suiteDurationSec}s)` : `Endurance (${suiteDurationSec}s)`}
-                  </ConsoleButton>
-                </div>
-
-                {suiteRunning && (
-                  <div className="rounded-2xl border border-[#F5D400]/35 bg-[#F5D400]/10 p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-bold text-white">
-                      <span>
-                        {es ? 'Ejecutando prueba:' : 'Running test:'} {suiteRunning.toUpperCase()} ({suiteProgressPct}%)
-                      </span>
-                      <ConsoleButton variant="danger" size="sm" onClick={cancelAutomatedSuite}>
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        {es ? 'Cancelar' : 'Cancel'}
-                      </ConsoleButton>
-                    </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-white/10">
-                      <div
-                        className="h-full bg-[#F5D400] transition-[width]"
-                        style={{ width: `${suiteProgressPct}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </section>
+            {/* SECTION 4: CALIBRACIÓN (PRECISION CALIBRATION STUDIO) */}
+            {activeSection === 'calibration' && (
+              <PrecisionCalibrationStudio
+                profile={activeProfile}
+                rawAxes={activePad.axes}
+                language={language}
+              />
             )}
 
-            {/* TAB 5: FAULT CORRELATION, HISTORY & REPORTS */}
-            {activeTab === 'reports' && (
+            {/* SECTION 5: AUTOPSIA PROFESIONAL */}
+            {activeSection === 'autopsy' && (
+              <ControllerInnovationPanel
+                profile={activeProfile}
+                nativeDevice={activePad.nativeDevice}
+                source={activePad.source}
+                axes={activePad.axes}
+                leftDrift={activeSession.leftDrift}
+                rightDrift={activeSession.rightDrift}
+                leftTravel={activeSession.leftTravel}
+                rightTravel={activeSession.rightTravel}
+                leftTrigger={snapshot.leftTrigger}
+                rightTrigger={snapshot.rightTrigger}
+                buttons={snapshot.buttons}
+                polling={snapshot.polling}
+                intervalsMs={activeSession.intervalsMs}
+                connectivity={connectivity}
+                report={snapshot.report}
+                history={historyList}
+                language={language}
+                onRunQuickTest={() => startAutomatedSuite('quick')}
+                onCancelQuickTest={cancelActiveTest}
+                quickTesting={activeSession.activeTestKind !== 'none'}
+              />
+            )}
+
+            {/* SECTION 6: HISTORIAL E INFORMES */}
+            {activeSection === 'history' && (
               <section className="space-y-6">
-                {/* Fault Correlation Findings */}
                 <div className="evo-panel rounded-[28px] p-6 space-y-4">
-                  <h3 className="font-display text-2xl font-bold text-white">
-                    {es ? 'Detección Inteligente de Fallas' : 'Intelligent Fault Correlation'}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <Wrench className="h-5 w-5 text-[#F5D400]" aria-hidden="true" />
+                    <h3 className="font-display text-2xl font-bold text-white">
+                      {es ? 'Detección Inteligente de Fallas' : 'Intelligent Fault Correlation'}
+                    </h3>
+                  </div>
                   {liveFindings.length === 0 ? (
                     <p className="text-xs text-[#A1A1AA]">
                       {es
@@ -1960,7 +1462,6 @@ export function ControllerLabView({
                   )}
                 </div>
 
-                {/* Exportable Report & History Comparison */}
                 <div className="evo-panel-strong rounded-[28px] p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
@@ -1976,11 +1477,7 @@ export function ControllerLabView({
                       </ConsoleButton>
                       {activeReport && (
                         <>
-                          <ConsoleButton
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => void copyMarkdownReport()}
-                          >
+                          <ConsoleButton variant="secondary" size="sm" onClick={() => void copyMarkdownReport()}>
                             <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" />
                             Markdown
                           </ConsoleButton>
@@ -2034,9 +1531,7 @@ export function ControllerLabView({
                           onChange={(e) => setCompareReportId(e.target.value)}
                           className="evo-select h-9 rounded-xl border border-white/[0.1] bg-[#131720] px-3 text-xs text-white"
                         >
-                          <option value="">
-                            {es ? 'Seleccionar informe anterior…' : 'Select previous report…'}
-                          </option>
+                          <option value="">{es ? 'Seleccionar informe anterior…' : 'Select previous report…'}</option>
                           {historyList
                             .filter((h) => h.id !== activeReport.id)
                             .map((h) => (
@@ -2060,8 +1555,7 @@ export function ControllerLabView({
                     <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D11] p-4 text-xs text-[#D4D4D8] space-y-1">
                       <p className="font-bold text-white flex items-center gap-2">
                         <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                        {activeReport.profile.modelName} · {activeReport.condition.score}/100 (
-                        {activeReport.condition.grade})
+                        {activeReport.profile.modelName} · {activeReport.condition.score}/100 ({activeReport.condition.grade})
                       </p>
                       {activeReport.notes.map((n, i) => (
                         <p key={i}>• {n}</p>
@@ -2088,14 +1582,12 @@ export function ControllerLabView({
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {CONTROLLER_COMPATIBILITY_MATRIX.map((entry) => {
-              const isCurrent = profile?.modelId === entry.modelId;
+              const isCurrent = activeProfile?.modelId === entry.modelId;
               return (
                 <div
                   key={entry.modelId}
                   className={`rounded-2xl border p-4 transition-colors ${
-                    isCurrent
-                      ? 'border-[#F5D400] bg-[#F5D400]/[0.08]'
-                      : 'border-white/[0.07] bg-[#0B0D11]'
+                    isCurrent ? 'border-[#F5D400] bg-[#F5D400]/[0.08]' : 'border-white/[0.07] bg-[#0B0D11]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2106,9 +1598,7 @@ export function ControllerLabView({
                       </span>
                     )}
                   </div>
-                  <p className="font-mono-tabular mt-1 text-[11px] font-semibold text-[#087EFF]">
-                    {entry.protocols}
-                  </p>
+                  <p className="font-mono-tabular mt-1 text-[11px] font-semibold text-[#087EFF]">{entry.protocols}</p>
                   <p className="mt-2 text-xs leading-relaxed text-[#A1A1AA]">
                     {es ? entry.validationNoteEs : entry.validationNoteEn}
                   </p>
